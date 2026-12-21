@@ -1,0 +1,13 @@
+{
+  "name": "blinkut-flash-sale",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "dev:inventory": "npm run dev --workspace=services/inventory-service"
+  }
+}
