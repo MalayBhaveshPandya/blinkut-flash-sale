@@ -1,0 +1,14 @@
+{
+  "name": "@blinkut/inventory-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --env-file=../../.env src/index.js",
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "@blinkut/shared": "*",
+    "fastify": "^5.12.10"
+  }
+}
