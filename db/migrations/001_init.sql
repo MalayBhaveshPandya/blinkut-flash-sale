@@ -5,12 +5,12 @@ CREATE TABLE IF NOT EXISTS users(
 
 CREATE TABLE IF NOT EXISTS inventory(
     store_id TEXT NOT NULL,
-    produced_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
     available_qty INT NOT NULL CHECK (available_qty >= 0),
     reserved_qty INT NOT NULL DEFAULT 0 CHECK(reserved_qty >= 0),
     version INT NOT NULL DEFAULT 1,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (store_id, produced_id)
+    PRIMARY KEY (store_id, product_id)
 );
 
 CREATE TABLE IF NOT EXISTS reservations(
