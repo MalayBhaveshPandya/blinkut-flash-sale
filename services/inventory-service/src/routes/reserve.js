@@ -262,4 +262,25 @@ export async function reserveRoutes(app, { pool }) {
       return reply.code(result.code).send(result.body);
     }
   );
+
+  // 4. Internal: read reservation details for cross-service validation
+  app.get(
+    '/internal/reservations/:id',
+    { preHandler: requireInternalAuth, schema: reservationParamsSchema },
+    async (request, reply) => {
+      const { id } = request.params;
+      const res = await pool.query(
+        `SELECT id, store_id, product_id, user_id, qty, status, expires_at, created_at
+         FROM reservations
+         WHERE id = $1`,
+        [id]
+      );
+
+      if (res.rowCount === 0) {
+        return reply.code(404).send({ error: 'Reservation not found' });
+      }
+
+      return reply.code(200).send(res.rows[0]);
+    }
+  );
 }

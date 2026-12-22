@@ -1,0 +1,67 @@
+import Fastify from 'fastify';
+import { randomUUID } from 'node:crypto';
+import {
+  createLogger,
+  createDbPool,
+  getPoolStats,
+  runWithCorrelation,
+} from '@blinkut/shared';
+import { checkoutRoutes } from './routes/checkout.js';
+
+const logger = createLogger('checkout-service');
+const pool = createDbPool({ logger });
+
+const app = Fastify({
+  loggerInstance: logger,
+  requestIdHeader: 'x-request-id',
+  genReqId: () => randomUUID(),
+  disableRequestLogging: (req) => req.url === '/health',
+});
+
+app.addHook('onRequest', (request, reply, done) => {
+  reply.header('x-request-id', request.id);
+  runWithCorrelation(request.id, done);
+});
+
+app.get('/health', async (_request, reply) => {
+  try {
+    await pool.query('SELECT 1');
+    return reply.code(200).send({
+      status: 'ok',
+      service: 'checkout-service',
+      pool: getPoolStats(pool),
+    });
+  } catch (err) {
+    app.log.error({ err }, 'Health check failed');
+    return reply.code(503).send({ status: 'error', service: 'checkout-service' });
+  }
+});
+
+await app.register(checkoutRoutes, { pool });
+
+const port = Number(process.env.CHECKOUT_PORT || 3002);
+const host = process.env.HOST || '0.0.0.0';
+
+async function shutdown(signal) {
+  app.log.info({ signal }, 'Shutting down checkout-service');
+  try {
+    await app.close();
+    await pool.end();
+    process.exit(0);
+  } catch (err) {
+    app.log.error({ err }, 'Error during shutdown');
+    process.exit(1);
+  }
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+try {
+  await app.listen({ port, host });
+  app.log.info({ port, host }, 'checkout-service listening');
+} catch (err) {
+  app.log.fatal({ err }, 'Failed to start checkout-service');
+  await pool.end();
+  process.exit(1);
+}
