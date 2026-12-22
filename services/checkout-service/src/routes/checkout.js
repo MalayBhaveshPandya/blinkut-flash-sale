@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { withTransaction, getCorrelationId } from '@blinkut/shared';
 import { requireAuth } from '../middleware/auth.js';
 import { getReservation, UpstreamHttpError } from '../clients/inventory.js';
+import { scheduleMockPayment } from '../clients/mockPayment.js';
 
 const checkoutSchema = {
   headers: {
@@ -204,6 +205,11 @@ export async function checkoutRoutes(app, { pool }) {
           { order_id: orderId, reservation_id: reservation.id },
           'Checkout order created'
         );
+
+        if (process.env.MOCK_PAYMENT_AUTO_TRIGGER === 'true') {
+          scheduleMockPayment({ orderId, logger: request.log });
+        }
+
         return reply.code(txResult.code).send(txResult.body);
       } catch (err) {
         if (err.code === '23505') {

@@ -7,6 +7,9 @@ import {
   runWithCorrelation,
 } from '@blinkut/shared';
 import { checkoutRoutes } from './routes/checkout.js';
+import { webhookRoutes } from './routes/webhook.js';
+import { evalRoutes } from './routes/eval.js';
+import { startOrderTimeoutSweeper } from './workers/timeoutSweeper.js';
 
 const logger = createLogger('checkout-service');
 const pool = createDbPool({ logger });
@@ -38,12 +41,17 @@ app.get('/health', async (_request, reply) => {
 });
 
 await app.register(checkoutRoutes, { pool });
+await app.register(webhookRoutes, { pool });
+await app.register(evalRoutes);
+
+const stopSweeper = startOrderTimeoutSweeper(pool, logger);
 
 const port = Number(process.env.CHECKOUT_PORT || 3002);
 const host = process.env.HOST || '0.0.0.0';
 
 async function shutdown(signal) {
   app.log.info({ signal }, 'Shutting down checkout-service');
+  stopSweeper();
   try {
     await app.close();
     await pool.end();
@@ -62,6 +70,7 @@ try {
   app.log.info({ port, host }, 'checkout-service listening');
 } catch (err) {
   app.log.fatal({ err }, 'Failed to start checkout-service');
+  stopSweeper();
   await pool.end();
   process.exit(1);
 }
