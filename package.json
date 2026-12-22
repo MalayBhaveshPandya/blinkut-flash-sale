@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "dev:inventory": "npm run dev --workspace=services/inventory-service",
-    "dev:checkout": "npm run dev --workspace=services/checkout-service"
+    "dev:checkout": "npm run dev --workspace=services/checkout-service",
+    "dev:worker": "npm run dev --workspace=services/worker-service"
   }
 }

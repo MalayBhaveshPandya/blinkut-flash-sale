@@ -16,3 +16,7 @@ export{
     verifyToken,
     extractBearerToken,
 }from './auth.js';
+
+export{
+    createRedisClient,
+}from './redis.js';
