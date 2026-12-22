@@ -3,16 +3,16 @@ services:
     image: postgres:16-alpine
     container_name: blinkut-postgres
     environment:
-      POSTGRES_USER: blinkut
-      POSTGRES_PASSWORD: blinkut_pass
-      POSTGRES_DB: blinkut
+      POSTGRES_USER: ${POSTGRES_USER:-blinkut}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-blinkut_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-blinkut}
     ports:
       - "5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./db/migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U blinkut -d blinkut"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-blinkut} -d ${POSTGRES_DB:-blinkut}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -30,6 +30,131 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  inventory-service:
+    build: .
+    command: ["node", "services/inventory-service/src/index.js"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_pass}@postgres:5432/${POSTGRES_DB:-blinkut}
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-super_secret_dev_key_change_in_prod}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-internal_service_secret_dev}
+      ENABLE_EVAL_HOOK: ${ENABLE_EVAL_HOOK:-true}
+      INVENTORY_PORT: 3001
+      RESERVATION_TTL_SECONDS: ${RESERVATION_TTL_SECONDS:-300}
+      RATE_LIMIT_RESERVE_MAX: ${RATE_LIMIT_RESERVE_MAX:-1000}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
+      ENABLE_WAITING_ROOM: ${ENABLE_WAITING_ROOM:-false}
+      QUEUE_TOKEN_SECRET: ${QUEUE_TOKEN_SECRET:-super_secret_dev_key_change_in_prod}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  checkout-service:
+    build: .
+    command: ["node", "services/checkout-service/src/index.js"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_pass}@postgres:5432/${POSTGRES_DB:-blinkut}
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-super_secret_dev_key_change_in_prod}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-internal_service_secret_dev}
+      ENABLE_EVAL_HOOK: ${ENABLE_EVAL_HOOK:-true}
+      CHECKOUT_PORT: 3002
+      INVENTORY_SERVICE_URL: http://inventory-service:3001
+      CHECKOUT_SELF_URL: http://checkout-service:3002
+      PAYMENT_TIMEOUT_SECONDS: ${PAYMENT_TIMEOUT_SECONDS:-120}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      MOCK_PAYMENT_AUTO_TRIGGER: ${MOCK_PAYMENT_AUTO_TRIGGER:-false}
+      MOCK_PAYMENT_DELAY_MS: ${MOCK_PAYMENT_DELAY_MS:-100}
+      MOCK_PAYMENT_FAIL_RATE: ${MOCK_PAYMENT_FAIL_RATE:-0}
+      RATE_LIMIT_CHECKOUT_MAX: ${RATE_LIMIT_CHECKOUT_MAX:-1000}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  catalog-service:
+    build: .
+    command: ["node", "services/catalog-service/src/index.js"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_pass}@postgres:5432/${POSTGRES_DB:-blinkut}
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-super_secret_dev_key_change_in_prod}
+      QUEUE_TOKEN_SECRET: ${QUEUE_TOKEN_SECRET:-super_secret_dev_key_change_in_prod}
+      CATALOG_PORT: 3003
+      CATALOG_CACHE_TTL_SECONDS: ${CATALOG_CACHE_TTL_SECONDS:-15}
+      STREAM_PARTITIONS: ${STREAM_PARTITIONS:-8}
+      WORKER_MAX_RETRIES: ${WORKER_MAX_RETRIES:-3}
+      WORKER_CLAIM_IDLE_MS: ${WORKER_CLAIM_IDLE_MS:-5000}
+      RATE_LIMIT_CATALOG_MAX: ${RATE_LIMIT_CATALOG_MAX:-2000}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
+      WAITING_ROOM_CAPACITY: ${WAITING_ROOM_CAPACITY:-50}
+      QUEUE_TOKEN_TTL_SECONDS: ${QUEUE_TOKEN_TTL_SECONDS:-120}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  worker-service:
+    build: .
+    command: ["node", "services/worker-service/src/index.js"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_pass}@postgres:5432/${POSTGRES_DB:-blinkut}
+      REDIS_URL: redis://redis:6379
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-internal_service_secret_dev}
+      WORKER_ADMIN_PORT: 3004
+      STREAM_PARTITIONS: ${STREAM_PARTITIONS:-8}
+      OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-500}
+      WORKER_MAX_RETRIES: ${WORKER_MAX_RETRIES:-3}
+      WORKER_CLAIM_IDLE_MS: ${WORKER_CLAIM_IDLE_MS:-5000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3004/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      inventory-service:
+        condition: service_healthy
+      checkout-service:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+      worker-service:
+        condition: service_healthy
 
 volumes:
   pg_data:
