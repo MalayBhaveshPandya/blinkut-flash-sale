@@ -7,6 +7,8 @@ import {
   runWithCorrelation,
 } from '@blinkut/shared';
 import { evalRoutes } from './routes/eval.js';
+import { reserveRoutes } from './routes/reserve.js';
+import { startReservationSweeper } from './workers/sweeper.js';
 
 const logger = createLogger('inventory-service');
 const pool = createDbPool({ logger });
@@ -18,33 +20,36 @@ const app = Fastify({
   disableRequestLogging: (req) => req.url === '/health',
 });
 
-// Propagate correlationId through AsyncLocalStorage and echo it back to the client
-app.addHook('onRequest', (req, res, done) => {
-  res.header('x-request-id', req.id);
-  runWithCorrelation(req.id, done);
+app.addHook('onRequest', (request, reply, done) => {
+  reply.header('x-request-id', request.id);
+  runWithCorrelation(request.id, done);
 });
 
-app.get('/health', async (req, res) => {
+app.get('/health', async (_request, reply) => {
   try {
     await pool.query('SELECT 1');
-    return res.code(200).send({
+    return reply.code(200).send({
       status: 'ok',
       service: 'inventory-service',
       pool: getPoolStats(pool),
     });
   } catch (err) {
     app.log.error({ err }, 'Health check failed');
-    return res.code(503).send({ status: 'error', service: 'inventory-service' });
+    return reply.code(503).send({ status: 'error', service: 'inventory-service' });
   }
 });
 
 await app.register(evalRoutes, { pool });
+await app.register(reserveRoutes, { pool });
+
+const stopSweeper = startReservationSweeper(pool, logger);
 
 const port = Number(process.env.INVENTORY_PORT || 3001);
 const host = process.env.HOST || '0.0.0.0';
 
 async function shutdown(signal) {
   app.log.info({ signal }, 'Shutting down inventory-service');
+  stopSweeper();
   try {
     await app.close();
     await pool.end();
@@ -63,6 +68,7 @@ try {
   app.log.info({ port, host }, 'inventory-service listening');
 } catch (err) {
   app.log.fatal({ err }, 'Failed to start inventory-service');
+  stopSweeper();
   await pool.end();
   process.exit(1);
 }
