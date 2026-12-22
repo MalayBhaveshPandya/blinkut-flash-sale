@@ -1,4 +1,4 @@
-const BASE_URL = process.env.BASE_URL || 'http://localhost:3001';
+const BASE_URL = process.env.BASE_URL || process.env.GATEWAY_URL || 'http://localhost:8080';
 const STOCK = 10;
 const CONCURRENT_USERS = 100;
 

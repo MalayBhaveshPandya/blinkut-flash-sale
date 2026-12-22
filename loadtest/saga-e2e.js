@@ -2,8 +2,10 @@ import { createHmac } from 'node:crypto';
 import { createDbPool, createRedisClient } from '@blinkut/shared';
 import { getStreamName } from '../services/worker-service/src/relay.js';
 
-const INV_URL = process.env.INVENTORY_SERVICE_URL || 'http://localhost:3001';
-const CHK_URL = process.env.CHECKOUT_SERVICE_URL || 'http://localhost:3002';
+const GATEWAY_URL = process.env.BASE_URL || process.env.GATEWAY_URL || 'http://localhost:8080';
+const DATABASE_URL =
+  process.env.DATABASE_URL || 'postgres://blinkut:blinkut_pass@localhost:5432/blinkut';
+const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const WEBHOOK_SECRET = process.env.PAYMENT_WEBHOOK_SECRET || 'whsec_aiopen_r2_test';
 const STREAM_PARTITIONS = Number(process.env.STREAM_PARTITIONS || 8);
 
@@ -24,13 +26,13 @@ async function waitForCondition(fn, timeoutMs = 15000, intervalMs = 250) {
 }
 
 async function main() {
-  const pool = createDbPool();
-  const redis = createRedisClient();
+  const pool = createDbPool({ connectionString: DATABASE_URL });
+  const redis = createRedisClient({ url: REDIS_URL });
 
   try {
     const sku = `prod-saga-e2e-${Date.now()}`;
     console.log(`1. Seeding store-1 / ${sku} with stock=2 and 3 users...`);
-    const setupRes = await fetch(`${INV_URL}/api/eval/setup`, {
+    const setupRes = await fetch(`${GATEWAY_URL}/api/eval/setup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ store_id: 'store-1', product_id: sku, stock: 2, users: 3 }),
@@ -42,7 +44,7 @@ async function main() {
     // 2. Reserve 2 units
     const res1 = (
       await (
-        await fetch(`${INV_URL}/api/cart/reserve`, {
+        await fetch(`${GATEWAY_URL}/api/cart/reserve`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${u1.token}` },
           body: JSON.stringify({ store_id: 'store-1', product_id: sku, qty: 1 }),
@@ -52,7 +54,7 @@ async function main() {
 
     const res2 = (
       await (
-        await fetch(`${INV_URL}/api/cart/reserve`, {
+        await fetch(`${GATEWAY_URL}/api/cart/reserve`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${u2.token}` },
           body: JSON.stringify({ store_id: 'store-1', product_id: sku, qty: 1 }),
@@ -62,7 +64,7 @@ async function main() {
 
     // 3. Checkout order 1 + idempotent duplicate checkout
     const idemKey1 = `e2e-k1-${Date.now()}`;
-    const chk1Res = await fetch(`${CHK_URL}/api/checkout`, {
+    const chk1Res = await fetch(`${GATEWAY_URL}/api/checkout`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -76,7 +78,7 @@ async function main() {
       throw new Error(`Order 1 checkout failed: ${chk1Res.status}`);
     }
 
-    const chk1Dup = await fetch(`${CHK_URL}/api/checkout`, {
+    const chk1Dup = await fetch(`${GATEWAY_URL}/api/checkout`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -95,7 +97,7 @@ async function main() {
     }
 
     // 4. Invalid webhook signature -> 401
-    const badWebhook = await fetch(`${CHK_URL}/api/payments/webhook`, {
+    const badWebhook = await fetch(`${GATEWAY_URL}/api/payments/webhook`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Signature': 't=123,v1=0000' },
       body: JSON.stringify({ event: 'payment.succeeded', order_id: order1.id }),
@@ -110,14 +112,14 @@ async function main() {
       order_id: order1.id,
       payment_id: 'pay_e2e_1',
     });
-    const okWebhook = await fetch(`${CHK_URL}/api/payments/webhook`, {
+    const okWebhook = await fetch(`${GATEWAY_URL}/api/payments/webhook`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Signature': signWebhook(okPayload) },
       body: okPayload,
     });
     if (okWebhook.status !== 200) throw new Error(`Webhook failed: ${okWebhook.status}`);
 
-    const dupWebhook = await fetch(`${CHK_URL}/api/payments/webhook`, {
+    const dupWebhook = await fetch(`${GATEWAY_URL}/api/payments/webhook`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Signature': signWebhook(okPayload) },
       body: okPayload,
@@ -128,7 +130,7 @@ async function main() {
     }
 
     const order1Get = await (
-      await fetch(`${CHK_URL}/api/orders/${order1.id}`, {
+      await fetch(`${GATEWAY_URL}/api/orders/${order1.id}`, {
         headers: { Authorization: `Bearer ${u1.token}` },
       })
     ).json();
@@ -138,7 +140,7 @@ async function main() {
 
     // 6. Checkout order 2 + payment.failed compensates & restores stock
     const order2 = await (
-      await fetch(`${CHK_URL}/api/checkout`, {
+      await fetch(`${GATEWAY_URL}/api/checkout`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -154,14 +156,14 @@ async function main() {
       order_id: order2.id,
       payment_id: 'pay_e2e_2',
     });
-    const failWebhook = await fetch(`${CHK_URL}/api/payments/webhook`, {
+    const failWebhook = await fetch(`${GATEWAY_URL}/api/payments/webhook`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Signature': signWebhook(failPayload) },
       body: failPayload,
     });
     if (failWebhook.status !== 200) throw new Error(`Fail webhook failed: ${failWebhook.status}`);
 
-    const u3Reserve = await fetch(`${INV_URL}/api/cart/reserve`, {
+    const u3Reserve = await fetch(`${GATEWAY_URL}/api/cart/reserve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${u3.token}` },
       body: JSON.stringify({ store_id: 'store-1', product_id: sku, qty: 1 }),

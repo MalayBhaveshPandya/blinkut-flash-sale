@@ -11,6 +11,10 @@
     "dev:inventory": "npm run dev --workspace=services/inventory-service",
     "dev:checkout": "npm run dev --workspace=services/checkout-service",
     "dev:worker": "npm run dev --workspace=services/worker-service",
-    "dev:catalog": "npm run dev --workspace=services/catalog-service"
+    "dev:catalog": "npm run dev --workspace=services/catalog-service",
+    "test:concurrency": "node --env-file-if-exists=.env loadtest/reserve-concurrency.js",
+    "test:saga": "node --env-file-if-exists=.env loadtest/saga-e2e.js",
+    "test:gateway": "node --env-file-if-exists=.env loadtest/gateway-scale-e2e.js",
+    "bench": "node --env-file-if-exists=.env loadtest/flash-sale-benchmark.js"
   }
 }
