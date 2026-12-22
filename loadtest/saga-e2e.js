@@ -28,7 +28,7 @@ async function main() {
   const redis = createRedisClient();
 
   try {
-    const sku = `prod-day2-e2e-${Date.now()}`;
+    const sku = `prod-saga-e2e-${Date.now()}`;
     console.log(`1. Seeding store-1 / ${sku} with stock=2 and 3 users...`);
     const setupRes = await fetch(`${INV_URL}/api/eval/setup`, {
       method: 'POST',
@@ -222,7 +222,7 @@ async function main() {
       return false;
     }, 25000, 500);
 
-    console.log('PASS: Full Day 2 Saga + Outbox Relay + Redis Streams + DLQ E2E passed!');
+    console.log('PASS: Checkout Saga + Outbox Relay + Redis Streams + DLQ E2E passed!');
   } finally {
     await redis.quit().catch(() => redis.disconnect());
     await pool.end();
