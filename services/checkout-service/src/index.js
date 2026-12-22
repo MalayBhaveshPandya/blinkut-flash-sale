@@ -4,6 +4,7 @@ import {
   createLogger,
   createDbPool,
   getPoolStats,
+  createRedisClient,
   runWithCorrelation,
 } from '@blinkut/shared';
 import { checkoutRoutes } from './routes/checkout.js';
@@ -13,6 +14,12 @@ import { startOrderTimeoutSweeper } from './workers/timeoutSweeper.js';
 
 const logger = createLogger('checkout-service');
 const pool = createDbPool({ logger });
+const redisClient = createRedisClient({
+  logger,
+  commandTimeout: 1000,
+  maxRetriesPerRequest: 1,
+  enableOfflineQueue: false,
+});
 
 const app = Fastify({
   loggerInstance: logger,
@@ -40,7 +47,7 @@ app.get('/health', async (_request, reply) => {
   }
 });
 
-await app.register(checkoutRoutes, { pool });
+await app.register(checkoutRoutes, { pool, redis: redisClient });
 await app.register(webhookRoutes, { pool });
 await app.register(evalRoutes);
 
@@ -54,6 +61,7 @@ async function shutdown(signal) {
   stopSweeper();
   try {
     await app.close();
+    await redisClient.quit().catch(() => redisClient.disconnect());
     await pool.end();
     process.exit(0);
   } catch (err) {
@@ -71,6 +79,7 @@ try {
 } catch (err) {
   app.log.fatal({ err }, 'Failed to start checkout-service');
   stopSweeper();
+  await redisClient.quit().catch(() => redisClient.disconnect());
   await pool.end();
   process.exit(1);
 }

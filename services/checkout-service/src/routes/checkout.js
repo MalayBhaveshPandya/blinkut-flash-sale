@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { withTransaction, getCorrelationId } from '@blinkut/shared';
+import { withTransaction, getCorrelationId, createRateLimitHook } from '@blinkut/shared';
 import { requireAuth } from '../middleware/auth.js';
 import { getReservation, UpstreamHttpError } from '../clients/inventory.js';
 import { scheduleMockPayment } from '../clients/mockPayment.js';
@@ -36,12 +36,19 @@ function hashRequest(reservationId) {
   return createHash('sha256').update(reservationId).digest('hex');
 }
 
-export async function checkoutRoutes(app, { pool }) {
+export async function checkoutRoutes(app, { pool, redis }) {
   const paymentTimeoutSeconds = Number(process.env.PAYMENT_TIMEOUT_SECONDS || 120);
+  const rateLimitHook = createRateLimitHook({
+    redis,
+    limit: Number(process.env.RATE_LIMIT_CHECKOUT_MAX || 1000),
+    windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000),
+    keyPrefix: 'rl:checkout',
+    logger: app.log,
+  });
 
   app.post(
     '/api/checkout',
-    { preHandler: requireAuth, schema: checkoutSchema },
+    { preHandler: [requireAuth, rateLimitHook], schema: checkoutSchema },
     async (request, reply) => {
       const idempotencyKey = request.headers['idempotency-key'];
       const { reservation_id: reservationId } = request.body;

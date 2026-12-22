@@ -15,8 +15,14 @@ export{
     signUserToken,
     verifyToken,
     extractBearerToken,
+    signQueueToken,
+    verifyQueueToken,
 }from './auth.js';
 
 export{
     createRedisClient,
 }from './redis.js';
+
+export{
+    createRateLimitHook,
+}from './rateLimiter.js';

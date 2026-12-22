@@ -8,6 +8,7 @@
     "start": "node src/index.js"
   },
   "dependencies": {
-    "@blinkut/shared": "*"
+    "@blinkut/shared": "*",
+    "fastify": "^5.12.10"
   }
 }

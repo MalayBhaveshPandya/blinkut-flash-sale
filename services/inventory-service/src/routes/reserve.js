@@ -1,4 +1,9 @@
-import { withTransaction, getCorrelationId } from '@blinkut/shared';
+import {
+  withTransaction,
+  getCorrelationId,
+  createRateLimitHook,
+  verifyQueueToken,
+} from '@blinkut/shared';
 import { requireAuth } from '../middleware/auth.js';
 import { requireInternalAuth } from '../middleware/internalAuth.js';
 
@@ -25,17 +30,49 @@ const reservationParamsSchema = {
   },
 };
 
-export async function reserveRoutes(app, { pool }) {
+export async function reserveRoutes(app, { pool, redis }) {
   const ttlSeconds = Number(process.env.RESERVATION_TTL_SECONDS || 300);
+  const rateLimitHook = createRateLimitHook({
+    redis,
+    limit: Number(process.env.RATE_LIMIT_RESERVE_MAX || 1000),
+    windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000),
+    keyPrefix: 'rl:reserve',
+    logger: app.log,
+  });
 
   // 1. Client-facing atomic reservation
   app.post(
     '/api/cart/reserve',
-    { preHandler: requireAuth, schema: reserveSchema },
+    { preHandler: [requireAuth, rateLimitHook], schema: reserveSchema },
     async (request, reply) => {
       const { store_id, product_id, qty } = request.body;
       const userId = request.user.userId;
       const correlationId = getCorrelationId() || request.id;
+
+      if (process.env.ENABLE_WAITING_ROOM === 'true') {
+        const queueToken = request.headers['x-queue-token'];
+        if (typeof queueToken !== 'string' || !queueToken.trim()) {
+          return reply.code(429).send({
+            error: 'Waiting room admission required',
+            action: 'POST /api/queue/join',
+          });
+        }
+        try {
+          const claims = verifyQueueToken(queueToken.trim());
+          if (
+            claims.user_id !== userId ||
+            claims.store_id !== store_id ||
+            claims.product_id !== product_id
+          ) {
+            return reply.code(403).send({ error: 'Queue token does not match user or SKU' });
+          }
+        } catch (err) {
+          return reply.code(429).send({
+            error: `Invalid or expired queue token: ${err.message}`,
+            action: 'POST /api/queue/join',
+          });
+        }
+      }
 
       const result = await withTransaction(pool, async (client) => {
         const invRes = await client.query(

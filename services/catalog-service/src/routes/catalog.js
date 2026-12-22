@@ -1,3 +1,4 @@
+import { createRateLimitHook } from '@blinkut/shared';
 import { stockCacheKey, setStockCacheIfNewer } from '../cache.js';
 
 const singleParamsSchema = {
@@ -82,10 +83,17 @@ async function readStockWithCache({ pool, redisCache, storeId, productId, cacheT
 
 export async function catalogRoutes(app, { pool, redisCache }) {
   const cacheTtlSeconds = Number(process.env.CATALOG_CACHE_TTL_SECONDS || 15);
+  const rateLimitHook = createRateLimitHook({
+    redis: redisCache,
+    limit: Number(process.env.RATE_LIMIT_CATALOG_MAX || 2000),
+    windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000),
+    keyPrefix: 'rl:catalog',
+    logger: app.log,
+  });
 
   app.get(
     '/api/catalog/stores/:storeId/products/:productId',
-    { schema: singleParamsSchema },
+    { preHandler: rateLimitHook, schema: singleParamsSchema },
     async (request, reply) => {
       const { storeId, productId } = request.params;
       const result = await readStockWithCache({
@@ -105,7 +113,7 @@ export async function catalogRoutes(app, { pool, redisCache }) {
     }
   );
 
-  app.get('/api/catalog', { schema: queryLookupSchema }, async (request, reply) => {
+  app.get('/api/catalog', { preHandler: rateLimitHook, schema: queryLookupSchema }, async (request, reply) => {
     const { store_id: storeId, product_id: productId } = request.query;
     const result = await readStockWithCache({
       pool,
@@ -125,7 +133,7 @@ export async function catalogRoutes(app, { pool, redisCache }) {
 
   app.get(
     '/api/catalog/stores/:storeId/products',
-    { schema: listStoreSchema },
+    { preHandler: rateLimitHook, schema: listStoreSchema },
     async (request, reply) => {
       const { storeId } = request.params;
       const limit = Number(request.query.limit ?? 20);

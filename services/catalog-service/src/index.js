@@ -8,6 +8,7 @@ import {
   runWithCorrelation,
 } from '@blinkut/shared';
 import { catalogRoutes } from './routes/catalog.js';
+import { waitingRoomRoutes } from './routes/waitingRoom.js';
 import { startCatalogProjector } from './consumers/catalogProjector.js';
 
 const logger = createLogger('catalog-service');
@@ -68,6 +69,7 @@ app.get('/health', async (_request, reply) => {
 });
 
 await app.register(catalogRoutes, { pool, redisCache });
+await app.register(waitingRoomRoutes, { redisCache });
 
 const stopProjector = startCatalogProjector(pool, redisConsumer, redisCache, logger);
 

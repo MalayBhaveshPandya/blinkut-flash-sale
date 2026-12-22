@@ -1,6 +1,7 @@
 import { createLogger, createDbPool, createRedisClient } from '@blinkut/shared';
 import { startOutboxRelay } from './relay.js';
 import { startNotificationWorker } from './consumers/notificationWorker.js';
+import { startAdminServer } from './adminServer.js';
 
 const logger = createLogger('worker-service');
 const pool = createDbPool({ logger });
@@ -20,10 +21,19 @@ const redisConsumer = createRedisClient({
   enableOfflineQueue: true,
 });
 
+// Dedicated non-blocking Redis client for admin DLQ / replay endpoints
+const redisAdmin = createRedisClient({
+  logger,
+  commandTimeout: 3000,
+  maxRetriesPerRequest: 1,
+  enableOfflineQueue: false,
+});
+
 const stopRelay = startOutboxRelay(pool, redisRelay, logger);
 const stopWorker = startNotificationWorker(pool, redisConsumer, logger);
+const stopAdmin = await startAdminServer(pool, redisAdmin, logger);
 
-logger.info('worker-service started (outbox relay + cg-notifications consumer)');
+logger.info('worker-service started (outbox relay + cg-notifications consumer + admin server)');
 
 let shuttingDown = false;
 async function shutdown(signal) {
@@ -32,10 +42,11 @@ async function shutdown(signal) {
   logger.info({ signal }, 'Shutting down worker-service');
 
   try {
-    await Promise.all([stopRelay(), stopWorker()]);
+    await Promise.all([stopRelay(), stopWorker(), stopAdmin()]);
     await Promise.all([
       redisRelay.quit().catch(() => redisRelay.disconnect()),
       redisConsumer.quit().catch(() => redisConsumer.disconnect()),
+      redisAdmin.quit().catch(() => redisAdmin.disconnect()),
     ]);
     await pool.end();
     process.exit(0);

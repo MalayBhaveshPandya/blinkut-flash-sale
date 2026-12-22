@@ -4,6 +4,7 @@ import {
   createLogger,
   createDbPool,
   getPoolStats,
+  createRedisClient,
   runWithCorrelation,
 } from '@blinkut/shared';
 import { evalRoutes } from './routes/eval.js';
@@ -12,6 +13,12 @@ import { startReservationSweeper } from './workers/sweeper.js';
 
 const logger = createLogger('inventory-service');
 const pool = createDbPool({ logger });
+const redisClient = createRedisClient({
+  logger,
+  commandTimeout: 1000,
+  maxRetriesPerRequest: 1,
+  enableOfflineQueue: false,
+});
 
 const app = Fastify({
   loggerInstance: logger,
@@ -40,7 +47,7 @@ app.get('/health', async (_request, reply) => {
 });
 
 await app.register(evalRoutes, { pool });
-await app.register(reserveRoutes, { pool });
+await app.register(reserveRoutes, { pool, redis: redisClient });
 
 const stopSweeper = startReservationSweeper(pool, logger);
 
@@ -52,6 +59,7 @@ async function shutdown(signal) {
   stopSweeper();
   try {
     await app.close();
+    await redisClient.quit().catch(() => redisClient.disconnect());
     await pool.end();
     process.exit(0);
   } catch (err) {
@@ -69,6 +77,7 @@ try {
 } catch (err) {
   app.log.fatal({ err }, 'Failed to start inventory-service');
   stopSweeper();
+  await redisClient.quit().catch(() => redisClient.disconnect());
   await pool.end();
   process.exit(1);
 }
