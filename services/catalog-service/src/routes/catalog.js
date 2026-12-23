@@ -83,6 +83,7 @@ async function readStockWithCache({ pool, redisCache, storeId, productId, cacheT
 
 export async function catalogRoutes(app, { pool, redisCache }) {
   const cacheTtlSeconds = Number(process.env.CATALOG_CACHE_TTL_SECONDS || 15);
+  const listCacheTtlSeconds = Number(process.env.CATALOG_LIST_CACHE_TTL_SECONDS || 5);
   const rateLimitHook = createRateLimitHook({
     redis: redisCache,
     limit: Number(process.env.RATE_LIMIT_CATALOG_MAX || 2000),
@@ -131,29 +132,62 @@ export async function catalogRoutes(app, { pool, redisCache }) {
     return reply.header('x-cache', result.cacheHeader).code(200).send(result.row);
   });
 
+  const listStoreProductsHandler = async (request, reply) => {
+    const { storeId } = request.params;
+    const limit = Number(request.query.limit ?? 20);
+    const offset = Number(request.query.offset ?? 0);
+    const cacheKey = `catalog:store:${storeId}:limit:${limit}:offset:${offset}`;
+    let redisHealthy = true;
+
+    try {
+      const cached = await redisCache.get(cacheKey);
+      if (cached) {
+        return reply.header('x-cache', 'HIT').code(200).send(JSON.parse(cached));
+      }
+    } catch (err) {
+      redisHealthy = false;
+      request.log.warn({ err, storeId, limit, offset }, 'Redis store list read failed; bypassing to Postgres');
+    }
+
+    const res = await pool.query(
+      `SELECT store_id, product_id, available_qty, version, last_event_id, updated_at
+       FROM catalog_stock_view
+       WHERE store_id = $1
+       ORDER BY product_id ASC
+       LIMIT $2 OFFSET $3`,
+      [storeId, limit, offset]
+    );
+
+    const payload = {
+      store_id: storeId,
+      limit,
+      offset,
+      items: res.rows,
+    };
+
+    if (redisHealthy) {
+      try {
+        await redisCache.set(cacheKey, JSON.stringify(payload), 'EX', listCacheTtlSeconds);
+      } catch (err) {
+        request.log.warn({ err, storeId, limit, offset }, 'Redis store list populate failed');
+      }
+    }
+
+    return reply
+      .header('x-cache', redisHealthy ? 'MISS' : 'BYPASS')
+      .code(200)
+      .send(payload);
+  };
+
   app.get(
     '/api/catalog/stores/:storeId/products',
     { preHandler: rateLimitHook, schema: listStoreSchema },
-    async (request, reply) => {
-      const { storeId } = request.params;
-      const limit = Number(request.query.limit ?? 20);
-      const offset = Number(request.query.offset ?? 0);
+    listStoreProductsHandler
+  );
 
-      const res = await pool.query(
-        `SELECT store_id, product_id, available_qty, version, last_event_id, updated_at
-         FROM catalog_stock_view
-         WHERE store_id = $1
-         ORDER BY product_id ASC
-         LIMIT $2 OFFSET $3`,
-        [storeId, limit, offset]
-      );
-
-      return reply.code(200).send({
-        store_id: storeId,
-        limit,
-        offset,
-        items: res.rows,
-      });
-    }
+  app.get(
+    '/api/stores/:storeId/products',
+    { preHandler: rateLimitHook, schema: listStoreSchema },
+    listStoreProductsHandler
   );
 }
