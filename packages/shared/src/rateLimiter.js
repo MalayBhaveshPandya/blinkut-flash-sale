@@ -15,9 +15,9 @@ function defaultKeyGenerator(request) {
   if (request.user?.userId) {
     return request.user.userId;
   }
-  const forwarded = request.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
+  const realIp = request.headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) {
+    return realIp.trim();
   }
   return request.ip || 'unknown';
 }
