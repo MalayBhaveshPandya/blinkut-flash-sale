@@ -30,8 +30,68 @@ const reservationParamsSchema = {
   },
 };
 
+const RESERVE_CTE_SQL = `
+WITH upd AS (
+  UPDATE inventory
+  SET available_qty = available_qty - $1::int,
+      reserved_qty  = reserved_qty + $1::int,
+      version       = version + 1,
+      updated_at    = NOW()
+  WHERE store_id = $2::text
+    AND product_id = $3::text
+    AND available_qty >= $1::int
+  RETURNING available_qty, version
+),
+res AS (
+  INSERT INTO reservations (store_id, product_id, user_id, qty, status, expires_at, idempotency_key)
+  SELECT $2::text, $3::text, $4::text, $1::int, 'RESERVED', NOW() + make_interval(secs => $5::int), $7::text
+  FROM upd
+  RETURNING id, expires_at
+),
+ob AS (
+  INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload, correlation_id)
+  SELECT 'INVENTORY', $3::text, 'InventoryReserved',
+         jsonb_build_object(
+           'store_id', $2::text,
+           'product_id', $3::text,
+           'reservation_id', res.id::text,
+           'qty', $1::int,
+           'available_qty', upd.available_qty,
+           'version', upd.version
+         ),
+         $6::text
+  FROM upd, res
+)
+SELECT id, expires_at FROM res
+`;
+
+function isPoolTimeoutError(err) {
+  return typeof err?.message === 'string' && /timeout exceeded when trying to connect/i.test(err.message);
+}
+
+async function lookupIdempotentReservation(pool, userId, idempotencyKey, { store_id, product_id, qty }) {
+  const res = await pool.query(
+    `SELECT id, store_id, product_id, qty, status
+     FROM reservations
+     WHERE user_id = $1 AND idempotency_key = $2`,
+    [userId, idempotencyKey]
+  );
+  if (res.rowCount === 0) {
+    return null;
+  }
+  const existing = res.rows[0];
+  if (existing.store_id !== store_id || existing.product_id !== product_id || existing.qty !== qty) {
+    return { code: 422, body: { error: 'Idempotency-Key reused with different request payload' } };
+  }
+  if (existing.status === 'RELEASED' || existing.status === 'EXPIRED') {
+    return { code: 409, body: { error: `Reservation is no longer active (${existing.status})` } };
+  }
+  return { code: 200, replayed: true, body: { reservation_id: existing.id } };
+}
+
 export async function reserveRoutes(app, { pool, redis }) {
   const ttlSeconds = Number(process.env.RESERVATION_TTL_SECONDS || 300);
+  const maxWaiting = Number(process.env.DB_POOL_MAX_WAITING || 1000);
   const rateLimitHook = createRateLimitHook({
     redis,
     limit: Number(process.env.RATE_LIMIT_RESERVE_MAX || 1000),
@@ -40,7 +100,7 @@ export async function reserveRoutes(app, { pool, redis }) {
     logger: app.log,
   });
 
-  // 1. Client-facing atomic reservation
+  // 1. Client-facing atomic single-statement CTE reservation
   app.post(
     '/api/cart/reserve',
     { preHandler: [requireAuth, rateLimitHook], schema: reserveSchema },
@@ -48,6 +108,9 @@ export async function reserveRoutes(app, { pool, redis }) {
       const { store_id, product_id, qty } = request.body;
       const userId = request.user.userId;
       const correlationId = getCorrelationId() || request.id;
+      const rawIdemKey = request.headers['idempotency-key'];
+      const idempotencyKey =
+        typeof rawIdemKey === 'string' && rawIdemKey.trim() ? rawIdemKey.trim() : null;
 
       if (process.env.ENABLE_WAITING_ROOM === 'true') {
         const queueToken = request.headers['x-queue-token'];
@@ -74,65 +137,89 @@ export async function reserveRoutes(app, { pool, redis }) {
         }
       }
 
-      const result = await withTransaction(pool, async (client) => {
-        const invRes = await client.query(
-          `UPDATE inventory
-           SET available_qty = available_qty - $1,
-               reserved_qty  = reserved_qty + $1,
-               version       = version + 1,
-               updated_at    = NOW()
-           WHERE store_id = $2
-             AND product_id = $3
-             AND available_qty >= $1
-           RETURNING available_qty, reserved_qty, version`,
-          [qty, store_id, product_id]
-        );
-
-        if (invRes.rowCount === 0) {
-          return { soldOut: true };
-        }
-
-        const inv = invRes.rows[0];
-        const resRow = await client.query(
-          `INSERT INTO reservations (store_id, product_id, user_id, qty, status, expires_at)
-           VALUES ($1, $2, $3, $4, 'RESERVED', NOW() + make_interval(secs => $5))
-           RETURNING id, expires_at`,
-          [store_id, product_id, userId, qty, ttlSeconds]
-        );
-
-        const reservation = resRow.rows[0];
-
-        await client.query(
-          `INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload, correlation_id)
-           VALUES (
-             'INVENTORY',
-             $1,
-             'InventoryReserved',
-             jsonb_build_object(
-               'store_id', $2::text,
-               'product_id', $1::text,
-               'reservation_id', $3::text,
-               'qty', $4::int,
-               'available_qty', $5::int,
-               'version', $6::int
-             ),
-             $7
-           )`,
-          [product_id, store_id, reservation.id, qty, inv.available_qty, inv.version, correlationId]
-        );
-
-        return { soldOut: false, reservation_id: reservation.id, expires_at: reservation.expires_at };
-      });
-
-      if (result.soldOut) {
-        return reply.code(409).send({ error: 'Out of stock' });
+      if (pool.waitingCount >= maxWaiting) {
+        return reply
+          .header('Retry-After', '1')
+          .code(429)
+          .send({ error: 'System overloaded, please retry' });
       }
 
-      request.log.info(
-        { store_id, product_id, qty, reservation_id: result.reservation_id },
-        'Inventory reserved'
-      );
-      return reply.code(200).send({ reservation_id: result.reservation_id });
+      try {
+        if (idempotencyKey) {
+          const preCheck = await lookupIdempotentReservation(pool, userId, idempotencyKey, {
+            store_id,
+            product_id,
+            qty,
+          });
+          if (preCheck) {
+            if (preCheck.replayed) {
+              reply.header('x-idempotency-replayed', 'true');
+            }
+            return reply.code(preCheck.code).send(preCheck.body);
+          }
+        }
+
+        let cteRes;
+        try {
+          cteRes = await pool.query(RESERVE_CTE_SQL, [
+            qty,
+            store_id,
+            product_id,
+            userId,
+            ttlSeconds,
+            correlationId,
+            idempotencyKey,
+          ]);
+        } catch (err) {
+          if (err.code === '23505' && idempotencyKey) {
+            const raceCheck = await lookupIdempotentReservation(pool, userId, idempotencyKey, {
+              store_id,
+              product_id,
+              qty,
+            });
+            if (raceCheck) {
+              if (raceCheck.replayed) {
+                reply.header('x-idempotency-replayed', 'true');
+              }
+              return reply.code(raceCheck.code).send(raceCheck.body);
+            }
+          }
+          throw err;
+        }
+
+        if (cteRes.rowCount === 0) {
+          if (idempotencyKey) {
+            const postCheck = await lookupIdempotentReservation(pool, userId, idempotencyKey, {
+              store_id,
+              product_id,
+              qty,
+            });
+            if (postCheck) {
+              if (postCheck.replayed) {
+                reply.header('x-idempotency-replayed', 'true');
+              }
+              return reply.code(postCheck.code).send(postCheck.body);
+            }
+          }
+          return reply.code(409).send({ error: 'Out of stock' });
+        }
+
+        const reservation = cteRes.rows[0];
+        request.log.info(
+          { store_id, product_id, qty, reservation_id: reservation.id },
+          'Inventory reserved'
+        );
+        return reply.code(200).send({ reservation_id: reservation.id });
+      } catch (err) {
+        if (isPoolTimeoutError(err)) {
+          request.log.warn({ err }, 'DB pool timeout during reserve; shedding load with 429');
+          return reply
+            .header('Retry-After', '1')
+            .code(429)
+            .send({ error: 'System overloaded, please retry' });
+        }
+        throw err;
+      }
     }
   );
 

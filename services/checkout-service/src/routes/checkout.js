@@ -36,8 +36,13 @@ function hashRequest(reservationId) {
   return createHash('sha256').update(reservationId).digest('hex');
 }
 
+function isPoolTimeoutError(err) {
+  return typeof err?.message === 'string' && /timeout exceeded when trying to connect/i.test(err.message);
+}
+
 export async function checkoutRoutes(app, { pool, redis }) {
   const paymentTimeoutSeconds = Number(process.env.PAYMENT_TIMEOUT_SECONDS || 120);
+  const maxWaiting = Number(process.env.DB_POOL_MAX_WAITING || 1000);
   const rateLimitHook = createRateLimitHook({
     redis,
     limit: Number(process.env.RATE_LIMIT_CHECKOUT_MAX || 1000),
@@ -50,14 +55,22 @@ export async function checkoutRoutes(app, { pool, redis }) {
     '/api/checkout',
     { preHandler: [requireAuth, rateLimitHook], schema: checkoutSchema },
     async (request, reply) => {
+      if (pool.waitingCount >= maxWaiting) {
+        return reply
+          .header('Retry-After', '1')
+          .code(429)
+          .send({ error: 'System overloaded, please retry' });
+      }
+
       const idempotencyKey = request.headers['idempotency-key'];
       const { reservation_id: reservationId } = request.body;
       const userId = request.user.userId;
       const correlationId = getCorrelationId() || request.id;
       const requestHash = hashRequest(reservationId);
 
-      // 1. Fast-path idempotency check
-      const existingKey = await pool.query(
+      try {
+        // 1. Fast-path idempotency check
+        const existingKey = await pool.query(
         `SELECT request_hash, status_code, response_body
          FROM idempotency_keys
          WHERE idempotency_key = $1 AND user_id = $2`,
@@ -221,6 +234,23 @@ export async function checkoutRoutes(app, { pool, redis }) {
       } catch (err) {
         if (err.code === '23505') {
           return reply.code(409).send({ error: 'Order already exists for this reservation' });
+        }
+        if (isPoolTimeoutError(err)) {
+          request.log.warn({ err }, 'DB pool timeout during checkout; shedding load with 429');
+          return reply
+            .header('Retry-After', '1')
+            .code(429)
+            .send({ error: 'System overloaded, please retry' });
+        }
+        throw err;
+      }
+      } catch (err) {
+        if (isPoolTimeoutError(err)) {
+          request.log.warn({ err }, 'DB pool timeout during checkout pre-check; shedding load with 429');
+          return reply
+            .header('Retry-After', '1')
+            .code(429)
+            .send({ error: 'System overloaded, please retry' });
         }
         throw err;
       }
