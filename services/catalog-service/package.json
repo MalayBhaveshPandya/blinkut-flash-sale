@@ -9,6 +9,8 @@
   },
   "dependencies": {
     "@blinkut/shared": "*",
+    "@fastify/swagger": "^9.10.0",
+    "@fastify/swagger-ui": "^6.1.5",
     "fastify": "^5.12.10"
   }
 }

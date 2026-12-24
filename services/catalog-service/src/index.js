@@ -1,5 +1,8 @@
 import Fastify from 'fastify';
+import fastifySwagger from '@fastify/swagger';
+import fastifySwaggerUi from '@fastify/swagger-ui';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import {
   createLogger,
   createDbPool,
@@ -66,6 +69,25 @@ app.get('/health', async (_request, reply) => {
     redis: redisStatus,
     pool: getPoolStats(pool),
   });
+});
+
+await app.register(fastifySwagger, {
+  mode: 'static',
+  specification: {
+    path: fileURLToPath(new URL('./openapi.json', import.meta.url)),
+  },
+});
+
+await app.register(fastifySwaggerUi, {
+  routePrefix: '/docs',
+  uiConfig: {
+    docExpansion: 'list',
+    deepLinking: true,
+  },
+});
+
+app.get('/openapi.json', async (_request, reply) => {
+  return reply.code(200).send(app.swagger());
 });
 
 await app.register(catalogRoutes, { pool, redisCache });
