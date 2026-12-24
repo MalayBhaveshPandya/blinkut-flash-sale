@@ -6,6 +6,8 @@ import {
   getPoolStats,
   createRedisClient,
   runWithCorrelation,
+  createServiceMetrics,
+  registerMetricsRoute,
 } from '@blinkut/shared';
 import { evalRoutes } from './routes/eval.js';
 import { reserveRoutes } from './routes/reserve.js';
@@ -24,8 +26,11 @@ const app = Fastify({
   loggerInstance: logger,
   requestIdHeader: 'x-request-id',
   genReqId: () => randomUUID(),
-  disableRequestLogging: (req) => req.url === '/health',
+  disableRequestLogging: (req) => req.url === '/health' || req.url === '/metrics',
 });
+
+const metrics = createServiceMetrics({ serviceName: 'inventory-service', pool });
+registerMetricsRoute(app, metrics);
 
 app.addHook('onRequest', (request, reply, done) => {
   reply.header('x-request-id', request.id);
@@ -47,7 +52,7 @@ app.get('/health', async (_request, reply) => {
 });
 
 await app.register(evalRoutes, { pool, redis: redisClient });
-await app.register(reserveRoutes, { pool, redis: redisClient });
+await app.register(reserveRoutes, { pool, redis: redisClient, metrics });
 
 const stopSweeper = startReservationSweeper(pool, logger);
 

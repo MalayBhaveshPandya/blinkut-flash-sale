@@ -1,6 +1,12 @@
 import Fastify from 'fastify';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { withTransaction, getPoolStats, runWithCorrelation } from '@blinkut/shared';
+import {
+  withTransaction,
+  getPoolStats,
+  runWithCorrelation,
+  createServiceMetrics,
+  registerMetricsRoute,
+} from '@blinkut/shared';
 
 const DLQ_STREAM = 'events:dlq';
 const CATALOG_GROUP = 'cg-catalog';
@@ -53,8 +59,30 @@ export async function startAdminServer(pool, redisAdmin, logger) {
     loggerInstance: logger,
     requestIdHeader: 'x-request-id',
     genReqId: () => randomUUID(),
-    disableRequestLogging: (req) => req.url === '/health',
+    disableRequestLogging: (req) => req.url === '/health' || req.url === '/metrics',
   });
+
+  const metrics = createServiceMetrics({
+    serviceName: 'worker-service',
+    pool,
+    collectExtra: async ({ outboxUnpublishedEvents, dlqMessagesTotal }) => {
+      try {
+        const obRes = await pool.query(
+          `SELECT count(*)::int AS cnt FROM outbox_events WHERE published_at IS NULL`
+        );
+        outboxUnpublishedEvents.set(obRes.rows[0]?.cnt ?? 0);
+      } catch (err) {
+        logger.warn({ err }, 'Failed to sample outbox_unpublished_events');
+      }
+      try {
+        const dlqLen = await redisAdmin.xlen(DLQ_STREAM);
+        dlqMessagesTotal.set(Number(dlqLen || 0));
+      } catch (err) {
+        logger.warn({ err }, 'Failed to sample dlq_messages_total');
+      }
+    },
+  });
+  registerMetricsRoute(app, metrics);
 
   app.addHook('onRequest', (request, reply, done) => {
     reply.header('x-request-id', request.id);

@@ -6,6 +6,8 @@ import {
   getPoolStats,
   createRedisClient,
   runWithCorrelation,
+  createServiceMetrics,
+  registerMetricsRoute,
 } from '@blinkut/shared';
 import { checkoutRoutes } from './routes/checkout.js';
 import { webhookRoutes } from './routes/webhook.js';
@@ -25,8 +27,11 @@ const app = Fastify({
   loggerInstance: logger,
   requestIdHeader: 'x-request-id',
   genReqId: () => randomUUID(),
-  disableRequestLogging: (req) => req.url === '/health',
+  disableRequestLogging: (req) => req.url === '/health' || req.url === '/metrics',
 });
+
+const metrics = createServiceMetrics({ serviceName: 'checkout-service', pool });
+registerMetricsRoute(app, metrics);
 
 app.addHook('onRequest', (request, reply, done) => {
   reply.header('x-request-id', request.id);

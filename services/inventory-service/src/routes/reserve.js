@@ -108,7 +108,7 @@ async function isWaitingRoomEnabled(redis, storeId, productId, envProductsSet, l
   }
 }
 
-export async function reserveRoutes(app, { pool, redis }) {
+export async function reserveRoutes(app, { pool, redis, metrics }) {
   const ttlSeconds = Number(process.env.RESERVATION_TTL_SECONDS || 300);
   const maxWaiting = Number(process.env.DB_POOL_MAX_WAITING || 1000);
   const batchIntervalMs = Math.max(100, Number(process.env.WAITING_ROOM_BATCH_INTERVAL_MS || 5000));
@@ -181,6 +181,7 @@ export async function reserveRoutes(app, { pool, redis }) {
       }
 
       if (pool.waitingCount >= maxWaiting) {
+        metrics?.inventoryReservationsTotal.inc({ outcome: 'overloaded' });
         return reply
           .header('Retry-After', '1')
           .code(429)
@@ -196,6 +197,7 @@ export async function reserveRoutes(app, { pool, redis }) {
           });
           if (preCheck) {
             if (preCheck.replayed) {
+              metrics?.inventoryReservationsTotal.inc({ outcome: 'idempotent_replay' });
               reply.header('x-idempotency-replayed', 'true');
             }
             return reply.code(preCheck.code).send(preCheck.body);
@@ -222,6 +224,7 @@ export async function reserveRoutes(app, { pool, redis }) {
             });
             if (raceCheck) {
               if (raceCheck.replayed) {
+                metrics?.inventoryReservationsTotal.inc({ outcome: 'idempotent_replay' });
                 reply.header('x-idempotency-replayed', 'true');
               }
               return reply.code(raceCheck.code).send(raceCheck.body);
@@ -239,15 +242,18 @@ export async function reserveRoutes(app, { pool, redis }) {
             });
             if (postCheck) {
               if (postCheck.replayed) {
+                metrics?.inventoryReservationsTotal.inc({ outcome: 'idempotent_replay' });
                 reply.header('x-idempotency-replayed', 'true');
               }
               return reply.code(postCheck.code).send(postCheck.body);
             }
           }
+          metrics?.inventoryReservationsTotal.inc({ outcome: 'sold_out' });
           return reply.code(409).send({ error: 'Out of stock' });
         }
 
         const reservation = cteRes.rows[0];
+        metrics?.inventoryReservationsTotal.inc({ outcome: 'reserved' });
         if (usedQueueToken && redis) {
           redis.zrem(`queue:${store_id}:${product_id}`, userId).catch(() => {});
         }
@@ -258,6 +264,7 @@ export async function reserveRoutes(app, { pool, redis }) {
         return reply.code(200).send({ reservation_id: reservation.id });
       } catch (err) {
         if (isPoolTimeoutError(err)) {
+          metrics?.inventoryReservationsTotal.inc({ outcome: 'overloaded' });
           request.log.warn({ err }, 'DB pool timeout during reserve; shedding load with 429');
           return reply
             .header('Retry-After', '1')

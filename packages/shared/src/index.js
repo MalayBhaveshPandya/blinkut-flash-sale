@@ -26,3 +26,8 @@ export{
 export{
     createRateLimitHook,
 }from './rateLimiter.js';
+
+export{
+    createServiceMetrics,
+    registerMetricsRoute,
+}from './metrics.js';

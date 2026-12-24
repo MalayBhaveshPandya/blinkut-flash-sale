@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: blinkut-dashboards
+    orgId: 1
+    folder: Blinkut Flash Sale
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

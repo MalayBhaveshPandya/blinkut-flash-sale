@@ -1,0 +1,32 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: inventory-service
+    dns_sd_configs:
+      - names:
+          - inventory-service
+        type: A
+        port: 3001
+
+  - job_name: checkout-service
+    dns_sd_configs:
+      - names:
+          - checkout-service
+        type: A
+        port: 3002
+
+  - job_name: catalog-service
+    dns_sd_configs:
+      - names:
+          - catalog-service
+        type: A
+        port: 3003
+
+  - job_name: worker-service
+    dns_sd_configs:
+      - names:
+          - worker-service
+        type: A
+        port: 3004

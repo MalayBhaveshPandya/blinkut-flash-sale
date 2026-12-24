@@ -40,19 +40,30 @@ const listStoreSchema = {
   },
 };
 
-async function readStockWithCache({ pool, redisCache, storeId, productId, cacheTtlSeconds, logger }) {
+async function readStockWithCache({
+  pool,
+  redisCache,
+  storeId,
+  productId,
+  cacheTtlSeconds,
+  logger,
+  metrics,
+}) {
   const key = stockCacheKey(storeId, productId);
   let redisHealthy = true;
 
   try {
     const cached = await redisCache.get(key);
     if (cached) {
+      metrics?.catalogCacheRequestsTotal.inc({ outcome: 'hit' });
       return { hit: true, cacheHeader: 'HIT', row: JSON.parse(cached) };
     }
   } catch (err) {
     redisHealthy = false;
     logger.warn({ err, storeId, productId }, 'Redis cache read failed; bypassing to Postgres');
   }
+
+  metrics?.catalogCacheRequestsTotal.inc({ outcome: redisHealthy ? 'miss' : 'bypass' });
 
   const dbRes = await pool.query(
     `SELECT store_id, product_id, available_qty, version, last_event_id, updated_at
@@ -81,7 +92,7 @@ async function readStockWithCache({ pool, redisCache, storeId, productId, cacheT
   };
 }
 
-export async function catalogRoutes(app, { pool, redisCache }) {
+export async function catalogRoutes(app, { pool, redisCache, metrics }) {
   const cacheTtlSeconds = Number(process.env.CATALOG_CACHE_TTL_SECONDS || 15);
   const listCacheTtlSeconds = Number(process.env.CATALOG_LIST_CACHE_TTL_SECONDS || 5);
   const rateLimitHook = createRateLimitHook({
@@ -104,6 +115,7 @@ export async function catalogRoutes(app, { pool, redisCache }) {
         productId,
         cacheTtlSeconds,
         logger: request.log,
+        metrics,
       });
 
       if (!result.row) {
@@ -123,6 +135,7 @@ export async function catalogRoutes(app, { pool, redisCache }) {
       productId,
       cacheTtlSeconds,
       logger: request.log,
+      metrics,
     });
 
     if (!result.row) {
@@ -142,12 +155,15 @@ export async function catalogRoutes(app, { pool, redisCache }) {
     try {
       const cached = await redisCache.get(cacheKey);
       if (cached) {
+        metrics?.catalogCacheRequestsTotal.inc({ outcome: 'hit' });
         return reply.header('x-cache', 'HIT').code(200).send(JSON.parse(cached));
       }
     } catch (err) {
       redisHealthy = false;
       request.log.warn({ err, storeId, limit, offset }, 'Redis store list read failed; bypassing to Postgres');
     }
+
+    metrics?.catalogCacheRequestsTotal.inc({ outcome: redisHealthy ? 'miss' : 'bypass' });
 
     const res = await pool.query(
       `SELECT store_id, product_id, available_qty, version, last_event_id, updated_at

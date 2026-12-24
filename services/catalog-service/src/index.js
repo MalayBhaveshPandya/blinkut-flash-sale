@@ -9,6 +9,8 @@ import {
   getPoolStats,
   createRedisClient,
   runWithCorrelation,
+  createServiceMetrics,
+  registerMetricsRoute,
 } from '@blinkut/shared';
 import { catalogRoutes } from './routes/catalog.js';
 import { waitingRoomRoutes } from './routes/waitingRoom.js';
@@ -34,8 +36,11 @@ const app = Fastify({
   loggerInstance: logger,
   requestIdHeader: 'x-request-id',
   genReqId: () => randomUUID(),
-  disableRequestLogging: (req) => req.url === '/health',
+  disableRequestLogging: (req) => req.url === '/health' || req.url === '/metrics',
 });
+
+const metrics = createServiceMetrics({ serviceName: 'catalog-service', pool });
+registerMetricsRoute(app, metrics);
 
 app.addHook('onRequest', (request, reply, done) => {
   reply.header('x-request-id', request.id);
@@ -90,7 +95,7 @@ app.get('/openapi.json', async (_request, reply) => {
   return reply.code(200).send(app.swagger());
 });
 
-await app.register(catalogRoutes, { pool, redisCache });
+await app.register(catalogRoutes, { pool, redisCache, metrics });
 await app.register(waitingRoomRoutes, { redisCache });
 
 const stopProjector = startCatalogProjector(pool, redisConsumer, redisCache, logger);
