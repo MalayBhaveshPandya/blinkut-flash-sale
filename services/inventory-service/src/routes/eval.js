@@ -10,6 +10,7 @@ const evalSetupSchema={
             store_id:{type:'string',minLength:1},
             product_id:{type:'string',minLength:1},
             stock:{type:'integer',minimum:0},
+            waiting_room:{type:'boolean'},
             users:{
                 anyOf:[
                     {type:'integer',minimum:1,maximum:10000},
@@ -46,13 +47,13 @@ function normalizeUserIds(usersInput){
     return usersInput.map((u)=>typeof u==='string'?u:u.id);
 }
 
-export async function evalRoutes(app,{pool}){
+export async function evalRoutes(app,{pool,redis}){
     if(process.env.ENABLE_EVAL_HOOK!=='true'){
         app.log.info('Eval hook disabled (ENABLE_EVAL_HOOK not set to true)');
         return;
     }
     app.post('/api/eval/setup',{schema:evalSetupSchema},async(req,res)=>{
-        const {store_id,product_id,stock,users:usersInput}=req.body;
+        const {store_id,product_id,stock,waiting_room:waitingRoom,users:usersInput}=req.body;
         const userIds=normalizeUserIds(usersInput);
         const correlationId=getCorrelationId()||req.id;
 
@@ -103,6 +104,21 @@ export async function evalRoutes(app,{pool}){
         );
         return invRes.rows[0];
     });
+    if(redis){
+        const configKey=`waiting_room:config:${store_id}:${product_id}`;
+        const queueKey=`queue:${store_id}:${product_id}`;
+        const openedAtKey=`queue:opened_at:${store_id}:${product_id}`;
+        try{
+            await redis.del(queueKey,openedAtKey);
+            if(waitingRoom===true){
+                await redis.set(configKey,'true','EX',3600);
+            }else{
+                await redis.del(configKey);
+            }
+        }catch(err){
+            req.log.warn({err,store_id,product_id},'Failed to update waiting room eval config in Redis');
+        }
+    }
     const users=userIds.map((id)=>({
         id,
         token:signUserToken(id),

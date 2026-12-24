@@ -46,7 +46,7 @@ app.get('/health', async (_request, reply) => {
   }
 });
 
-await app.register(evalRoutes, { pool });
+await app.register(evalRoutes, { pool, redis: redisClient });
 await app.register(reserveRoutes, { pool, redis: redisClient });
 
 const stopSweeper = startReservationSweeper(pool, logger);

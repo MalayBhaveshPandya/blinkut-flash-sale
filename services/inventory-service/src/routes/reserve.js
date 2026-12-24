@@ -89,9 +89,36 @@ async function lookupIdempotentReservation(pool, userId, idempotencyKey, { store
   return { code: 200, replayed: true, body: { reservation_id: existing.id } };
 }
 
+async function isWaitingRoomEnabled(redis, storeId, productId, envProductsSet, logger) {
+  if (process.env.ENABLE_WAITING_ROOM === 'true') {
+    return true;
+  }
+  if (envProductsSet.has(productId)) {
+    return true;
+  }
+  if (!redis) {
+    return false;
+  }
+  try {
+    const val = await redis.get(`waiting_room:config:${storeId}:${productId}`);
+    return val === 'true';
+  } catch (err) {
+    logger.warn({ err, storeId, productId }, 'Failed to read waiting room config; failing open');
+    return false;
+  }
+}
+
 export async function reserveRoutes(app, { pool, redis }) {
   const ttlSeconds = Number(process.env.RESERVATION_TTL_SECONDS || 300);
   const maxWaiting = Number(process.env.DB_POOL_MAX_WAITING || 1000);
+  const batchIntervalMs = Math.max(100, Number(process.env.WAITING_ROOM_BATCH_INTERVAL_MS || 5000));
+  const waitingRoomRetryAfter = String(Math.max(1, Math.ceil(batchIntervalMs / 1000)));
+  const envWaitingProducts = new Set(
+    String(process.env.WAITING_ROOM_PRODUCTS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
   const rateLimitHook = createRateLimitHook({
     redis,
     limit: Number(process.env.RATE_LIMIT_RESERVE_MAX || 1000),
@@ -112,13 +139,25 @@ export async function reserveRoutes(app, { pool, redis }) {
       const idempotencyKey =
         typeof rawIdemKey === 'string' && rawIdemKey.trim() ? rawIdemKey.trim() : null;
 
-      if (process.env.ENABLE_WAITING_ROOM === 'true') {
+      const waitingRoomActive = await isWaitingRoomEnabled(
+        redis,
+        store_id,
+        product_id,
+        envWaitingProducts,
+        request.log
+      );
+
+      let usedQueueToken = false;
+      if (waitingRoomActive) {
         const queueToken = request.headers['x-queue-token'];
         if (typeof queueToken !== 'string' || !queueToken.trim()) {
-          return reply.code(429).send({
-            error: 'Waiting room admission required',
-            action: 'POST /api/queue/join',
-          });
+          return reply
+            .header('Retry-After', waitingRoomRetryAfter)
+            .code(429)
+            .send({
+              error: 'Waiting room admission required',
+              action: 'POST /api/queue/join',
+            });
         }
         try {
           const claims = verifyQueueToken(queueToken.trim());
@@ -129,11 +168,15 @@ export async function reserveRoutes(app, { pool, redis }) {
           ) {
             return reply.code(403).send({ error: 'Queue token does not match user or SKU' });
           }
+          usedQueueToken = true;
         } catch (err) {
-          return reply.code(429).send({
-            error: `Invalid or expired queue token: ${err.message}`,
-            action: 'POST /api/queue/join',
-          });
+          return reply
+            .header('Retry-After', waitingRoomRetryAfter)
+            .code(429)
+            .send({
+              error: `Invalid or expired queue token: ${err.message}`,
+              action: 'POST /api/queue/join',
+            });
         }
       }
 
@@ -205,6 +248,9 @@ export async function reserveRoutes(app, { pool, redis }) {
         }
 
         const reservation = cteRes.rows[0];
+        if (usedQueueToken && redis) {
+          redis.zrem(`queue:${store_id}:${product_id}`, userId).catch(() => {});
+        }
         request.log.info(
           { store_id, product_id, qty, reservation_id: reservation.id },
           'Inventory reserved'
@@ -402,6 +448,49 @@ export async function reserveRoutes(app, { pool, redis }) {
 
       if (res.rowCount === 0) {
         return reply.code(404).send({ error: 'Reservation not found' });
+      }
+
+      return reply.code(200).send(res.rows[0]);
+    }
+  );
+
+  // 5. Internal: extend active reservation expiry during checkout
+  app.post(
+    '/internal/reservations/:id/extend',
+    {
+      preHandler: requireInternalAuth,
+      schema: {
+        params: reservationParamsSchema.params,
+        body: {
+          type: 'object',
+          required: ['expires_at'],
+          additionalProperties: false,
+          properties: {
+            expires_at: { type: 'string', minLength: 1 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params;
+      const { expires_at: expiresAt } = request.body;
+
+      if (Number.isNaN(Date.parse(expiresAt))) {
+        return reply.code(400).send({ error: 'Invalid expires_at timestamp' });
+      }
+
+      const res = await pool.query(
+        `UPDATE reservations
+         SET expires_at = GREATEST(expires_at, $2::timestamptz)
+         WHERE id = $1
+           AND status = 'RESERVED'
+           AND expires_at > NOW()
+         RETURNING id, expires_at`,
+        [id, expiresAt]
+      );
+
+      if (res.rowCount === 0) {
+        return reply.code(409).send({ error: 'Reservation is not active or has expired' });
       }
 
       return reply.code(200).send(res.rows[0]);
