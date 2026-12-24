@@ -72,7 +72,7 @@ function normalizeWebhookPayload(body) {
   const obj = body.data?.object && typeof body.data.object === 'object' ? body.data.object : {};
   const orderId = body.order_id ?? body.orderId ?? obj.order_id ?? obj.orderId ?? null;
   const paymentId = body.payment_id ?? body.id ?? obj.payment_id ?? obj.id ?? null;
-  const rawEvent = String(body.event ?? body.status ?? obj.status ?? '').toLowerCase();
+  const rawEvent = String(body.event ?? body.type ?? body.status ?? obj.status ?? '').toLowerCase();
   const failureReason = body.failure_reason ?? body.reason ?? obj.failure_reason ?? 'PAYMENT_FAILED';
 
   let outcome = null;
@@ -83,6 +83,80 @@ function normalizeWebhookPayload(body) {
   }
 
   return { orderId, paymentId, outcome, failureReason };
+}
+
+async function markRefundRequired(
+  client,
+  { current, paymentId, reason, correlationId, nextStatus = null, nextFailureReason = null }
+) {
+  if (current.status === 'CONFIRMED') {
+    return { code: 200, body: { status: 'CONFIRMED', idempotent: true } };
+  }
+
+  const updRes = await client.query(
+    `UPDATE orders
+     SET payment_id = COALESCE(payment_id, $2),
+         refund_required = TRUE,
+         refund_requested_at = NOW(),
+         status = COALESCE($3, status),
+         failure_reason = COALESCE($4, failure_reason),
+         updated_at = NOW()
+     WHERE id = $1 AND refund_required = FALSE
+     RETURNING id, status, payment_id, refund_required`,
+    [current.id, paymentId, nextStatus, nextFailureReason]
+  );
+
+  if (updRes.rowCount === 1) {
+    const updated = updRes.rows[0];
+    await client.query(
+      `INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload, correlation_id)
+       VALUES (
+         'ORDER',
+         $1,
+         'OrderRefundRequired',
+         jsonb_build_object(
+           'order_id', $1::text,
+           'reservation_id', $2::text,
+           'user_id', $3::text,
+           'store_id', $4::text,
+           'product_id', $5::text,
+           'payment_id', $6::text,
+           'reason', $7::text
+         ),
+         $8
+       )`,
+      [
+        current.id,
+        current.reservation_id,
+        current.user_id,
+        current.store_id,
+        current.product_id,
+        updated.payment_id,
+        reason,
+        correlationId,
+      ]
+    );
+    return {
+      code: 200,
+      body: {
+        order_id: updated.id,
+        status: updated.status,
+        payment_id: updated.payment_id,
+        refund_required: true,
+      },
+    };
+  }
+
+  return {
+    code: 200,
+    body: {
+      order_id: current.id,
+      status: nextStatus || current.status,
+      payment_id: current.payment_id || paymentId,
+      refund_required: true,
+      idempotent: true,
+    },
+  };
 }
 
 export async function webhookRoutes(app, { pool }) {
@@ -123,7 +197,7 @@ export async function webhookRoutes(app, { pool }) {
 
     // Pre-check order outside transaction
     const existingRes = await pool.query(
-      `SELECT id, reservation_id, user_id, store_id, product_id, qty, status, failure_reason
+      `SELECT id, reservation_id, user_id, store_id, product_id, qty, status, payment_id, failure_reason, refund_required
        FROM orders
        WHERE id = $1`,
       [orderId]
@@ -143,8 +217,22 @@ export async function webhookRoutes(app, { pool }) {
         order.status === 'FAILED' ||
         (order.status === 'CANCELLED' && order.failure_reason !== 'PAYMENT_TIMEOUT')
       ) {
-        request.log.warn({ orderId, status: order.status }, 'Late payment.succeeded ignored');
-        return reply.code(200).send({ status: order.status, ignored: true });
+        const lateRes = await withTransaction(pool, async (client) => {
+          const lockRes = await client.query(
+            `SELECT id, reservation_id, user_id, store_id, product_id, qty, status, payment_id, failure_reason, refund_required
+             FROM orders
+             WHERE id = $1
+             FOR UPDATE`,
+            [orderId]
+          );
+          return markRefundRequired(client, {
+            current: lockRes.rows[0],
+            paymentId,
+            reason: `LATE_PAYMENT_AFTER_${lockRes.rows[0].status}`,
+            correlationId,
+          });
+        });
+        return reply.code(lateRes.code).send(lateRes.body);
       }
 
       // Linearized tiebreaker: call inventory-service confirmReservation OUTSIDE DB transaction
@@ -163,7 +251,7 @@ export async function webhookRoutes(app, { pool }) {
 
       const txResult = await withTransaction(pool, async (client) => {
         const lockRes = await client.query(
-          `SELECT id, reservation_id, user_id, store_id, product_id, qty, status, failure_reason
+          `SELECT id, reservation_id, user_id, store_id, product_id, qty, status, payment_id, failure_reason, refund_required
            FROM orders
            WHERE id = $1
            FOR UPDATE`,
@@ -182,7 +270,7 @@ export async function webhookRoutes(app, { pool }) {
             await client.query(
               `UPDATE orders
                SET status = 'CONFIRMED',
-                   payment_id = COALESCE($2, payment_id),
+                   payment_id = COALESCE(payment_id, $2),
                    failure_reason = NULL,
                    updated_at = NOW()
                WHERE id = $1`,
@@ -221,51 +309,37 @@ export async function webhookRoutes(app, { pool }) {
             return { code: 200, body: { status: 'CONFIRMED' } };
           }
 
-          return { code: 200, body: { status: current.status, ignored: true } };
+          return markRefundRequired(client, {
+            current,
+            paymentId,
+            reason: `LATE_PAYMENT_AFTER_${current.status}`,
+            correlationId,
+          });
         }
 
-        // Inventory returned 409/404 (e.g., reservation expired or already released)
-        if (current.status === 'PAYMENT_PENDING') {
-          await client.query(
-            `UPDATE orders
-             SET status = 'FAILED',
-                 payment_id = COALESCE($2, payment_id),
-                 failure_reason = 'RESERVATION_EXPIRED_BEFORE_PAYMENT',
-                 updated_at = NOW()
-             WHERE id = $1`,
-            [orderId, paymentId]
-          );
-
-          await client.query(
-            `INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload, correlation_id)
-             VALUES (
-               'ORDER',
-               $1,
-               'OrderFailed',
-               jsonb_build_object(
-                 'order_id', $1::text,
-                 'reservation_id', $2::text,
-                 'user_id', $3::text,
-                 'failure_reason', 'RESERVATION_EXPIRED_BEFORE_PAYMENT',
-                 'refund_required', true,
-                 'payment_id', $4::text
-               ),
-               $5
-             )`,
-            [current.id, current.reservation_id, current.user_id, paymentId, correlationId]
-          );
-
-          request.log.warn(
-            { orderId, reservationId: current.reservation_id },
-            'Reservation expired before payment; marked order FAILED for refund'
-          );
-          return {
-            code: 200,
-            body: { status: 'FAILED', failure_reason: 'RESERVATION_EXPIRED_BEFORE_PAYMENT' },
-          };
+        // Inventory returned 409/404 (reservation expired or already released)
+        if (current.status === 'CONFIRMED') {
+          return { code: 200, body: { status: 'CONFIRMED', idempotent: true } };
         }
 
-        return { code: 200, body: { status: current.status, idempotent: true } };
+        const isPending = current.status === 'PAYMENT_PENDING';
+        const reason = isPending
+          ? 'RESERVATION_EXPIRED_BEFORE_PAYMENT'
+          : `LATE_PAYMENT_AFTER_${current.status}`;
+
+        request.log.warn(
+          { orderId, reservationId: current.reservation_id, status: current.status },
+          'Inventory confirm rejected; marking order refund_required'
+        );
+
+        return markRefundRequired(client, {
+          current,
+          paymentId,
+          reason,
+          correlationId,
+          nextStatus: isPending ? 'FAILED' : null,
+          nextFailureReason: isPending ? 'RESERVATION_EXPIRED_BEFORE_PAYMENT' : null,
+        });
       });
 
       return reply.code(txResult.code).send(txResult.body);
