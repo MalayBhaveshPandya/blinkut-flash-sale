@@ -229,6 +229,16 @@ export function startNotificationWorker(
         }
       } catch (err) {
         if (stopped) break;
+        if (err?.message?.includes('NOGROUP')) {
+          logger.warn({ err }, 'Redis consumer group missing (NOGROUP); recreating groups');
+          try {
+            await ensureConsumerGroups(redis, partitions, logger);
+          } catch (recreateErr) {
+            logger.error({ err: recreateErr }, 'Failed to recreate consumer groups');
+          }
+          await new Promise((r) => setTimeout(r, 200));
+          continue;
+        }
         logger.error({ err }, 'Notification worker loop error');
         await new Promise((r) => setTimeout(r, 500));
       }

@@ -286,6 +286,16 @@ export function startCatalogProjector(
         }
       } catch (err) {
         if (stopped) break;
+        if (err?.message?.includes('NOGROUP')) {
+          logger.warn({ err }, 'Catalog consumer group missing (NOGROUP); recreating groups');
+          try {
+            await ensureCatalogConsumerGroups(redisConsumer, partitions, logger);
+          } catch (recreateErr) {
+            logger.error({ err: recreateErr }, 'Failed to recreate catalog consumer groups');
+          }
+          await new Promise((r) => setTimeout(r, 200));
+          continue;
+        }
         logger.error({ err }, 'Catalog projector loop error');
         await new Promise((r) => setTimeout(r, 500));
       }
