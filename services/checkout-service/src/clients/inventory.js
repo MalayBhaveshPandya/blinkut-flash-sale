@@ -59,3 +59,11 @@ export async function releaseReservation(reservationId) {
     method: 'POST',
   });
 }
+
+export async function extendReservation(reservationId, expiresAt) {
+  return requestInventory(`/internal/reservations/${reservationId}/extend`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expires_at: expiresAt }),
+  });
+}

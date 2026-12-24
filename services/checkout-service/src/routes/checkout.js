@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { withTransaction, getCorrelationId, createRateLimitHook } from '@blinkut/shared';
 import { requireAuth } from '../middleware/auth.js';
-import { getReservation, UpstreamHttpError } from '../clients/inventory.js';
+import { getReservation, extendReservation, UpstreamHttpError } from '../clients/inventory.js';
 import { scheduleMockPayment } from '../clients/mockPayment.js';
 
 const checkoutSchema = {
@@ -121,9 +121,32 @@ export async function checkoutRoutes(app, { pool, redis }) {
         return reply.code(409).send({ error: 'Reservation has expired' });
       }
 
-      // 3. Pre-generate orderId and persist idempotency_keys + order + outbox atomically
-      const orderId = randomUUID();
+      // 3. Extend reservation expiry to payment_deadline + 30s BEFORE opening DB transaction
       const paymentDeadline = new Date(Date.now() + paymentTimeoutSeconds * 1000).toISOString();
+      const extendUntil = new Date(Date.parse(paymentDeadline) + 30_000).toISOString();
+
+      try {
+        const extendRes = await extendReservation(reservationId, extendUntil);
+        if (extendRes.status >= 500) {
+          request.log.error(
+            { reservationId, upstreamStatus: extendRes.status },
+            'Inventory extend returned 5xx'
+          );
+          return reply.code(503).send({ error: 'Inventory service unavailable' });
+        }
+        if (extendRes.status === 409 || extendRes.status === 404) {
+          return reply.code(409).send({ error: 'Reservation is not active or has expired' });
+        }
+        if (extendRes.status !== 200) {
+          return reply.code(502).send({ error: 'Upstream inventory service error' });
+        }
+      } catch (err) {
+        request.log.error({ err, reservationId }, 'Failed to reach inventory-service for extend');
+        return reply.code(503).send({ error: 'Inventory service unavailable' });
+      }
+
+      // 4. Pre-generate orderId and persist idempotency_keys + order + outbox atomically
+      const orderId = randomUUID();
       const createdAt = new Date().toISOString();
 
       const responseBody = {
