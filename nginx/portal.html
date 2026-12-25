@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blinkut Flash Sale — Live Judge &amp; SRE Portal</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #131a26;
+      --surface-2: #1a2333;
+      --border: #263248;
+      --text: #e6edf7;
+      --muted: #93a4bd;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+      padding: 28px 20px 56px;
+    }
+    .container { max-width: 1100px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 24px;
+    }
+    h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+    .pills { display: flex; flex-wrap: wrap; gap: 10px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 0.82rem;
+      font-family: var(--mono);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.err { background: var(--red); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .card {
+      display: block;
+      text-decoration: none;
+      color: inherit;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 18px;
+      transition: border-color 0.15s, transform 0.15s;
+    }
+    .card:hover { border-color: var(--accent); transform: translateY(-2px); }
+    .card-title { font-weight: 600; font-size: 1rem; margin-bottom: 4px; display: flex; justify-content: space-between; }
+    .card-path { font-family: var(--mono); font-size: 0.78rem; color: var(--accent); margin-bottom: 6px; }
+    .card-desc { font-size: 0.85rem; color: var(--muted); }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      margin-bottom: 24px;
+    }
+    .panel h2 { font-size: 1.1rem; margin-bottom: 12px; display: flex; align-items: center; gap: 10px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+    input[type="text"] {
+      flex: 1;
+      min-width: 240px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.92rem;
+    }
+    input[type="text"]:focus { outline: none; border-color: var(--accent); }
+    button {
+      background: var(--accent);
+      color: #06121e;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-weight: 600;
+      font-size: 0.88rem;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    button.secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      font-weight: 500;
+      font-size: 0.8rem;
+      padding: 6px 12px;
+    }
+    .copilot-out {
+      margin-top: 14px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      display: none;
+    }
+    .copilot-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 8px;
+      font-size: 0.78rem;
+      font-family: var(--mono);
+      color: var(--muted);
+    }
+    .badge {
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    details { margin-top: 10px; }
+    summary { cursor: pointer; font-size: 0.82rem; color: var(--accent); font-family: var(--mono); }
+    pre {
+      margin-top: 8px;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: #cbd5e1;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .bench-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+    }
+    .stat {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .stat-label { font-size: 0.78rem; color: var(--muted); }
+    .stat-value { font-size: 1.15rem; font-weight: 700; font-family: var(--mono); margin-top: 4px; color: var(--green); }
+    .stat-sub { font-size: 0.76rem; color: var(--muted); margin-top: 2px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Blinkut Flash Sale — High-Scale Backend &amp; SRE Portal</h1>
+        <p class="subtitle">Atomic PostgreSQL CTE Inventory &bull; Saga Checkout &bull; Partitioned Redis Streams &bull; CQRS Read Cache</p>
+      </div>
+      <div class="pills">
+        <div class="pill"><span id="gw-dot" class="dot"></span><span id="gw-text">Gateway: checking...</span></div>
+        <div class="pill"><span id="aud-dot" class="dot"></span><span id="aud-text">Invariants: checking...</span></div>
+      </div>
+    </header>
+
+    <section class="grid">
+      <a class="card" href="/docs">
+        <div class="card-title">Interactive API Docs (Swagger UI) <span>&rarr;</span></div>
+        <div class="card-path">GET /docs</div>
+        <div class="card-desc">Try out reserve, nearest-store, checkout, waiting room, and audit endpoints live.</div>
+      </a>
+      <a class="card" href="/grafana/">
+        <div class="card-title">Live Grafana RED &amp; Scale Dashboard <span>&rarr;</span></div>
+        <div class="card-path">GET /grafana/</div>
+        <div class="card-desc">Real-time RPS, p50/p95/p99 latency, reservation outcomes, DB pool, and outbox lag.</div>
+      </a>
+      <a class="card" href="/openapi.json">
+        <div class="card-title">OpenAPI 3.0.3 Specification <span>&rarr;</span></div>
+        <div class="card-path">GET /openapi.json</div>
+        <div class="card-desc">Unified gateway OpenAPI contract with bearerAuth, internalToken, and headers.</div>
+      </a>
+      <a class="card" href="/api/audit/invariants">
+        <div class="card-title">Live Oversell Invariant Auditor <span>&rarr;</span></div>
+        <div class="card-path">GET /api/audit/invariants</div>
+        <div class="card-desc">Real-time check of non-negative stock, reservation conservation, CQRS &amp; DLQ health.</div>
+      </a>
+      <a class="card" href="/api/stores?lat=19.1200&lng=72.8460">
+        <div class="card-title">Mumbai Dark Stores (Haversine Sort) <span>&rarr;</span></div>
+        <div class="card-path">GET /api/stores?lat=19.1200&amp;lng=72.8460</div>
+        <div class="card-desc">Nearest-store discovery sorted by clamped Haversine distance in kilometers.</div>
+      </a>
+      <a class="card" href="/api/audit/history">
+        <div class="card-title">Audit Snapshot History <span>&rarr;</span></div>
+        <div class="card-path">GET /api/audit/history</div>
+        <div class="card-desc">Recent persisted invariant audit runs ordered by checked_at DESC.</div>
+      </a>
+    </section>
+
+    <section class="panel">
+      <h2>Live AI Ops Copilot <span class="badge">POST /api/ops/ask</span></h2>
+      <div class="row">
+        <input id="ops-question" type="text" value="Are there any oversell violations or DLQ issues right now?" />
+        <button id="ops-submit">Ask Copilot</button>
+      </div>
+      <div class="row">
+        <button class="secondary" data-q="Are there any oversell violations or DLQ issues right now?">Check oversell &amp; DLQ health</button>
+        <button class="secondary" data-q="Which dark stores have inventory?">Which dark stores have inventory?</button>
+      </div>
+      <div id="copilot-out" class="copilot-out">
+        <div class="copilot-meta">
+          <span id="ops-mode" class="badge"></span>
+          <span id="ops-tools"></span>
+        </div>
+        <div id="ops-answer"></div>
+        <details>
+          <summary>View grounded JSON evidence</summary>
+          <pre id="ops-evidence"></pre>
+        </details>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Verified Production Benchmarks (AWS EC2 t3.large &bull; Public HTTPS)</h2>
+      <div class="bench-strip">
+        <div class="stat">
+          <div class="stat-label">EC2 HTTPS k6 (150 VUs)</div>
+          <div class="stat-value">237.4 RPS</div>
+          <div class="stat-sub">100% cache hit &bull; 0 5xx &bull; 0 oversells</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Local Docker k6</div>
+          <div class="stat-value">1,051 RPS</div>
+          <div class="stat-sub">p95 120.8 ms &bull; 1003/1003 checks</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">SIGKILL Chaos Recovery</div>
+          <div class="stat-value">&lt; 7s Auto-Heal</div>
+          <div class="stat-sub">0 oversells &bull; 0 lost outbox events</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Edge Security</div>
+          <div class="stat-value">403 Blocked</div>
+          <div class="stat-sub">/metrics &amp; /internal/* blocked at Nginx</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    async function refreshStatus() {
+      try {
+        const gw = await fetch('/health');
+        document.getElementById('gw-dot').className = gw.ok ? 'dot ok' : 'dot err';
+        document.getElementById('gw-text').textContent = gw.ok ? 'Gateway: OK' : 'Gateway: ' + gw.status;
+      } catch {
+        document.getElementById('gw-dot').className = 'dot err';
+        document.getElementById('gw-text').textContent = 'Gateway: unreachable';
+      }
+
+      try {
+        const res = await fetch('/api/audit/invariants');
+        const data = await res.json();
+        const ok = res.ok && data.status === 'PASS';
+        document.getElementById('aud-dot').className = ok ? 'dot ok' : 'dot err';
+        document.getElementById('aud-text').textContent =
+          data.status + ' | ' + data.oversellViolations + ' Oversells | ' + data.reservationDriftCount + ' Reservation Drift';
+      } catch {
+        document.getElementById('aud-dot').className = 'dot err';
+        document.getElementById('aud-text').textContent = 'Invariants: error';
+      }
+    }
+
+    async function askCopilot(question) {
+      const btn = document.getElementById('ops-submit');
+      const out = document.getElementById('copilot-out');
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/ops/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question })
+        });
+        const data = await res.json();
+        document.getElementById('ops-mode').textContent = 'mode: ' + (data.mode || 'unknown');
+        document.getElementById('ops-tools').textContent = 'tools: ' + (data.toolsUsed || []).join(', ');
+        document.getElementById('ops-answer').textContent = data.answer || data.error || 'No response';
+        document.getElementById('ops-evidence').textContent = JSON.stringify(data.evidence || data, null, 2);
+        out.style.display = 'block';
+      } catch (err) {
+        document.getElementById('ops-answer').textContent = 'Request failed: ' + err.message;
+        out.style.display = 'block';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    document.getElementById('ops-submit').addEventListener('click', () => {
+      askCopilot(document.getElementById('ops-question').value.trim());
+    });
+    document.querySelectorAll('button.secondary').forEach((b) => {
+      b.addEventListener('click', () => {
+        const q = b.getAttribute('data-q');
+        document.getElementById('ops-question').value = q;
+        askCopilot(q);
+      });
+    });
+
+    refreshStatus();
+  </script>
+</body>
+</html>

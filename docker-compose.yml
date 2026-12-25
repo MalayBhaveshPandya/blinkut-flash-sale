@@ -221,6 +221,7 @@ services:
     volumes:
       - ./nginx/nginx.root.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/portal.html:/usr/share/nginx/html/portal.html:ro
     depends_on:
       inventory-service:
         condition: service_healthy
