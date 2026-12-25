@@ -31,6 +31,18 @@
           "error": { "type": "string" }
         }
       },
+      "StoreItem": {
+        "type": "object",
+        "properties": {
+          "storeId": { "type": "string" },
+          "name": { "type": "string" },
+          "city": { "type": "string" },
+          "lat": { "type": "number" },
+          "lng": { "type": "number" },
+          "serviceRadiusKm": { "type": "number" },
+          "distanceKm": { "type": ["number", "null"] }
+        }
+      },
       "CatalogStockItem": {
         "type": "object",
         "properties": {
@@ -159,6 +171,75 @@
           "429": {
             "description": "Rate limit, waiting room gate, or pool backpressure",
             "headers": { "Retry-After": { "schema": { "type": "string" } } }
+          }
+        }
+      }
+    },
+    "/api/cart/reserve-nearest": {
+      "post": {
+        "tags": ["Inventory"],
+        "summary": "Reserve inventory from the nearest active store with automatic zero-oversell fallback",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "Idempotency-Key", "in": "header", "required": false, "schema": { "type": "string" } },
+          { "name": "x-queue-token", "in": "header", "required": false, "schema": { "type": "string" } },
+          { "name": "X-Request-Id", "in": "header", "required": false, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["productId", "qty", "lat", "lng"],
+                "properties": {
+                  "productId": { "type": "string" },
+                  "qty": { "type": "integer", "minimum": 1, "maximum": 100 },
+                  "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+                  "lng": { "type": "number", "minimum": -180, "maximum": 180 },
+                  "maxRadiusKm": { "type": "number", "exclusiveMinimum": 0 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Nearest-store reservation created or idempotently replayed" },
+          "401": { "description": "Missing or invalid JWT" },
+          "403": { "description": "Queue token user/SKU mismatch" },
+          "409": { "description": "No nearby store has sufficient stock (NO_NEARBY_STOCK)" },
+          "422": { "description": "Idempotency-Key reused with different payload" },
+          "429": {
+            "description": "Rate limit, waiting room gate, or pool backpressure",
+            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+          }
+        }
+      }
+    },
+    "/api/stores": {
+      "get": {
+        "tags": ["Stores"],
+        "summary": "List active dark stores, optionally sorted by Haversine distance from lat/lng",
+        "parameters": [
+          { "name": "lat", "in": "query", "required": false, "schema": { "type": "number", "minimum": -90, "maximum": 90 } },
+          { "name": "lng", "in": "query", "required": false, "schema": { "type": "number", "minimum": -180, "maximum": 180 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of active stores",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "stores": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/StoreItem" }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

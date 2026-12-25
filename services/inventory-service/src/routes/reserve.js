@@ -20,6 +20,31 @@ const reserveSchema = {
   },
 };
 
+const reserveNearestSchema = {
+  body: {
+    type: 'object',
+    required: ['productId', 'qty', 'lat', 'lng'],
+    additionalProperties: false,
+    properties: {
+      productId: { type: 'string', minLength: 1 },
+      qty: { type: 'integer', minimum: 1, maximum: 100 },
+      lat: { type: 'number', minimum: -90, maximum: 90 },
+      lng: { type: 'number', minimum: -180, maximum: 180 },
+      maxRadiusKm: { type: 'number', exclusiveMinimum: 0 },
+    },
+  },
+};
+
+const storesQuerySchema = {
+  querystring: {
+    type: 'object',
+    properties: {
+      lat: { type: 'number', minimum: -90, maximum: 90 },
+      lng: { type: 'number', minimum: -180, maximum: 180 },
+    },
+  },
+};
+
 const reservationParamsSchema = {
   params: {
     type: 'object',
@@ -503,4 +528,342 @@ export async function reserveRoutes(app, { pool, redis, metrics }) {
       return reply.code(200).send(res.rows[0]);
     }
   );
+
+  // 6. Nearest-store fulfillment with automatic zero-oversell fallback
+  app.post(
+    '/api/cart/reserve-nearest',
+    { preHandler: [requireAuth, rateLimitHook], schema: reserveNearestSchema },
+    async (request, reply) => {
+      const { productId, qty, lat, lng, maxRadiusKm = null } = request.body;
+      const userId = request.user.userId;
+      const correlationId = getCorrelationId() || request.id;
+      const rawIdemKey = request.headers['idempotency-key'];
+      const idempotencyKey =
+        typeof rawIdemKey === 'string' && rawIdemKey.trim() ? rawIdemKey.trim() : null;
+
+      if (pool.waitingCount >= maxWaiting) {
+        metrics?.inventoryReservationsTotal.inc({ outcome: 'overloaded' });
+        return reply
+          .header('Retry-After', '1')
+          .code(429)
+          .send({ error: 'System overloaded, please retry' });
+      }
+
+      const lookupNearestIdem = async () => {
+        if (!idempotencyKey) return null;
+        const r = await pool.query(
+          `SELECT r.id, r.store_id, s.name AS store_name, r.product_id, r.qty, r.status, r.expires_at
+           FROM reservations r
+           LEFT JOIN stores s ON s.store_id = r.store_id
+           WHERE r.user_id = $1 AND r.idempotency_key = $2`,
+          [userId, idempotencyKey]
+        );
+        if (r.rowCount === 0) return null;
+        const ex = r.rows[0];
+        if (ex.product_id !== productId || ex.qty !== qty) {
+          return { code: 422, body: { error: 'Idempotency-Key reused with different request payload' } };
+        }
+        if (ex.status === 'RELEASED' || ex.status === 'EXPIRED') {
+          return { code: 409, body: { error: `Reservation is no longer active (${ex.status})` } };
+        }
+        return {
+          code: 200,
+          replayed: true,
+          body: {
+            reservationId: ex.id,
+            storeId: ex.store_id,
+            storeName: ex.store_name || ex.store_id,
+            productId: ex.product_id,
+            qty: ex.qty,
+            status: ex.status,
+            expiresAt: ex.expires_at,
+          },
+        };
+      };
+
+      try {
+        const preCheck = await lookupNearestIdem();
+        if (preCheck) {
+          if (preCheck.replayed) {
+            metrics?.inventoryReservationsTotal.inc({ outcome: 'idempotent_replay' });
+            reply.header('x-idempotency-replayed', 'true');
+          }
+          return reply.code(preCheck.code).send(preCheck.body);
+        }
+
+        // Enforce per-product waiting room gate when enabled
+        const activeCandidatesCheck = await pool.query(
+          `SELECT store_id,
+                  6371.0 * 2.0 * ASIN(SQRT(LEAST(1.0,
+                    POWER(SIN(RADIANS((lat - $1::double precision) / 2.0)), 2) +
+                    COS(RADIANS($1::double precision)) * COS(RADIANS(lat)) *
+                    POWER(SIN(RADIANS((lng - $2::double precision) / 2.0)), 2)
+                  ))) AS distance_km,
+                  service_radius_km
+           FROM stores
+           WHERE is_active = TRUE
+             AND 6371.0 * 2.0 * ASIN(SQRT(LEAST(1.0,
+                   POWER(SIN(RADIANS((lat - $1::double precision) / 2.0)), 2) +
+                   COS(RADIANS($1::double precision)) * COS(RADIANS(lat)) *
+                   POWER(SIN(RADIANS((lng - $2::double precision) / 2.0)), 2)
+                 ))) <= COALESCE($3::double precision, service_radius_km)
+           ORDER BY distance_km ASC, store_id ASC`,
+          [lat, lng, maxRadiusKm]
+        );
+
+        if (activeCandidatesCheck.rowCount === 0) {
+          metrics?.inventoryReservationsTotal.inc({ outcome: 'sold_out' });
+          return reply.code(409).send({
+            error: 'No nearby store has sufficient stock',
+            code: 'NO_NEARBY_STOCK',
+          });
+        }
+
+        const primaryStoreId = activeCandidatesCheck.rows[0].store_id;
+        const waitingRoomActive = await isWaitingRoomEnabled(
+          redis,
+          primaryStoreId,
+          productId,
+          envWaitingProducts,
+          request.log
+        );
+
+        let usedQueueToken = false;
+        let queueStoreId = primaryStoreId;
+        if (waitingRoomActive) {
+          const queueToken = request.headers['x-queue-token'];
+          if (typeof queueToken !== 'string' || !queueToken.trim()) {
+            return reply
+              .header('Retry-After', waitingRoomRetryAfter)
+              .code(429)
+              .send({
+                error: 'Waiting room admission required',
+                action: 'POST /api/queue/join',
+              });
+          }
+          try {
+            const claims = verifyQueueToken(queueToken.trim());
+            if (claims.user_id !== userId || claims.product_id !== productId) {
+              return reply.code(403).send({ error: 'Queue token does not match user or SKU' });
+            }
+            usedQueueToken = true;
+            queueStoreId = claims.store_id;
+          } catch (err) {
+            return reply
+              .header('Retry-After', waitingRoomRetryAfter)
+              .code(429)
+              .send({
+                error: `Invalid or expired queue token: ${err.message}`,
+                action: 'POST /api/queue/join',
+              });
+          }
+        }
+
+        let txResult;
+        try {
+          txResult = await withTransaction(pool, async (client) => {
+            const candRes = await client.query(
+              `SELECT s.store_id,
+                      s.name AS store_name,
+                      6371.0 * 2.0 * ASIN(SQRT(LEAST(1.0,
+                        POWER(SIN(RADIANS((s.lat - $1::double precision) / 2.0)), 2) +
+                        COS(RADIANS($1::double precision)) * COS(RADIANS(s.lat)) *
+                        POWER(SIN(RADIANS((s.lng - $2::double precision) / 2.0)), 2)
+                      ))) AS distance_km,
+                      i.available_qty
+               FROM stores s
+               LEFT JOIN inventory i
+                 ON i.store_id = s.store_id
+                AND i.product_id = $3::text
+               WHERE s.is_active = TRUE
+                 AND 6371.0 * 2.0 * ASIN(SQRT(LEAST(1.0,
+                       POWER(SIN(RADIANS((s.lat - $1::double precision) / 2.0)), 2) +
+                       COS(RADIANS($1::double precision)) * COS(RADIANS(s.lat)) *
+                       POWER(SIN(RADIANS((s.lng - $2::double precision) / 2.0)), 2)
+                     ))) <= COALESCE($4::double precision, s.service_radius_km)
+               ORDER BY distance_km ASC, s.store_id ASC`,
+              [lat, lng, productId, maxRadiusKm]
+            );
+
+            if (candRes.rowCount === 0) {
+              return { soldOut: true };
+            }
+
+            const closestStoreId = candRes.rows[0].store_id;
+            const stockCandidates = candRes.rows.filter(
+              (c) => Number(c.available_qty ?? 0) >= qty
+            );
+
+            let attemptedStoresCount = 0;
+            for (const cand of stockCandidates) {
+              attemptedStoresCount++;
+              const invRes = await client.query(
+                `UPDATE inventory
+                 SET available_qty = available_qty - $1::int,
+                     reserved_qty  = reserved_qty + $1::int,
+                     version       = version + 1,
+                     updated_at    = NOW()
+                 WHERE store_id = $2::text
+                   AND product_id = $3::text
+                   AND available_qty >= $1::int
+                 RETURNING available_qty, reserved_qty, version`,
+                [qty, cand.store_id, productId]
+              );
+
+              if (invRes.rowCount === 0) {
+                continue;
+              }
+
+              const inv = invRes.rows[0];
+              const resRow = await client.query(
+                `INSERT INTO reservations (
+                   store_id, product_id, user_id, qty, status, expires_at, idempotency_key
+                 )
+                 VALUES (
+                   $1::text, $2::text, $3::text, $4::int, 'RESERVED',
+                   NOW() + make_interval(secs => $5::int), $6::text
+                 )
+                 RETURNING id, status, expires_at`,
+                [cand.store_id, productId, userId, qty, ttlSeconds, idempotencyKey]
+              );
+
+              const reservation = resRow.rows[0];
+              await client.query(
+                `INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload, correlation_id)
+                 VALUES (
+                   'INVENTORY',
+                   $1,
+                   'InventoryReserved',
+                   jsonb_build_object(
+                     'store_id', $2::text,
+                     'product_id', $1::text,
+                     'reservation_id', $3::text,
+                     'qty', $4::int,
+                     'available_qty', $5::int,
+                     'version', $6::int
+                   ),
+                   $7
+                 )`,
+                [
+                  productId,
+                  cand.store_id,
+                  reservation.id,
+                  qty,
+                  inv.available_qty,
+                  inv.version,
+                  correlationId,
+                ]
+              );
+
+              return {
+                soldOut: false,
+                body: {
+                  reservationId: reservation.id,
+                  storeId: cand.store_id,
+                  storeName: cand.store_name,
+                  distanceKm: Number(Number(cand.distance_km).toFixed(3)),
+                  fallbackUsed: cand.store_id !== closestStoreId,
+                  attemptedStoresCount,
+                  productId,
+                  qty,
+                  status: reservation.status,
+                  expiresAt: reservation.expires_at,
+                },
+              };
+            }
+
+            return { soldOut: true };
+          });
+        } catch (err) {
+          if (err.code === '23505' && idempotencyKey) {
+            const raceCheck = await lookupNearestIdem();
+            if (raceCheck) {
+              if (raceCheck.replayed) {
+                metrics?.inventoryReservationsTotal.inc({ outcome: 'idempotent_replay' });
+                reply.header('x-idempotency-replayed', 'true');
+              }
+              return reply.code(raceCheck.code).send(raceCheck.body);
+            }
+          }
+          throw err;
+        }
+
+        if (txResult.soldOut) {
+          metrics?.inventoryReservationsTotal.inc({ outcome: 'sold_out' });
+          return reply.code(409).send({
+            error: 'No nearby store has sufficient stock',
+            code: 'NO_NEARBY_STOCK',
+          });
+        }
+
+        if (usedQueueToken && redis) {
+          redis.zrem(`queue:${queueStoreId}:${productId}`, userId).catch(() => {});
+        }
+        metrics?.inventoryReservationsTotal.inc({ outcome: 'reserved' });
+        request.log.info(
+          {
+            store_id: txResult.body.storeId,
+            product_id: productId,
+            qty,
+            reservation_id: txResult.body.reservationId,
+            fallback_used: txResult.body.fallbackUsed,
+          },
+          'Nearest-store inventory reserved'
+        );
+        return reply.code(200).send(txResult.body);
+      } catch (err) {
+        if (isPoolTimeoutError(err)) {
+          metrics?.inventoryReservationsTotal.inc({ outcome: 'overloaded' });
+          request.log.warn({ err }, 'DB pool timeout during reserve-nearest; shedding load with 429');
+          return reply
+            .header('Retry-After', '1')
+            .code(429)
+            .send({ error: 'System overloaded, please retry' });
+        }
+        throw err;
+      }
+    }
+  );
+
+  // 7. Store discovery endpoint (optionally sorted by Haversine distance)
+  app.get('/api/stores', { schema: storesQuerySchema }, async (request, reply) => {
+    const { lat, lng } = request.query;
+    const hasCoords = typeof lat === 'number' && typeof lng === 'number';
+
+    if (hasCoords) {
+      const res = await pool.query(
+        `SELECT store_id AS "storeId",
+                name,
+                city,
+                lat,
+                lng,
+                service_radius_km AS "serviceRadiusKm",
+                ROUND((
+                  6371.0 * 2.0 * ASIN(SQRT(LEAST(1.0,
+                    POWER(SIN(RADIANS((lat - $1::double precision) / 2.0)), 2) +
+                    COS(RADIANS($1::double precision)) * COS(RADIANS(lat)) *
+                    POWER(SIN(RADIANS((lng - $2::double precision) / 2.0)), 2)
+                  )))
+                )::numeric, 3)::double precision AS "distanceKm"
+         FROM stores
+         WHERE is_active = TRUE
+         ORDER BY "distanceKm" ASC, store_id ASC`,
+        [lat, lng]
+      );
+      return reply.code(200).send({ stores: res.rows });
+    }
+
+    const res = await pool.query(
+      `SELECT store_id AS "storeId",
+              name,
+              city,
+              lat,
+              lng,
+              service_radius_km AS "serviceRadiusKm"
+       FROM stores
+       WHERE is_active = TRUE
+       ORDER BY store_id ASC`
+    );
+    return reply.code(200).send({ stores: res.rows });
+  });
 }
