@@ -16,6 +16,7 @@
     "test:saga": "node --env-file-if-exists=.env loadtest/saga-e2e.js",
     "test:gateway": "node --env-file-if-exists=.env loadtest/gateway-scale-e2e.js",
     "test:nearest": "node --env-file-if-exists=.env loadtest/nearest-store-e2e.js",
+    "test:audit": "node --env-file-if-exists=.env loadtest/audit-ops-e2e.js",
     "bench": "node --env-file-if-exists=.env loadtest/flash-sale-benchmark.js"
   }
 }

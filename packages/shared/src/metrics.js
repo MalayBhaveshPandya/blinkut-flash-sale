@@ -1,6 +1,8 @@
 import { Registry, collectDefaultMetrics, Counter, Histogram, Gauge } from 'prom-client';
 import { getPoolStats } from './db.js';
 
+export { Gauge as PromGauge };
+
 const IN_FLIGHT_TRACKED = Symbol('metricsInFlightTracked');
 const START_TIME = Symbol('metricsStartTime');
 

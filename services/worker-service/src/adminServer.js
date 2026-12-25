@@ -6,7 +6,10 @@ import {
   runWithCorrelation,
   createServiceMetrics,
   registerMetricsRoute,
+  PromGauge,
 } from '@blinkut/shared';
+import { runInvariantAudit, getAuditHistory } from './ops/diagnostics.js';
+import { askOpsCopilot } from './ops/copilot.js';
 
 const DLQ_STREAM = 'events:dlq';
 const CATALOG_GROUP = 'cg-catalog';
@@ -82,7 +85,28 @@ export async function startAdminServer(pool, redisAdmin, logger) {
       }
     },
   });
+  const oversellGauge = new PromGauge({
+    name: 'blinkut_oversell_violations',
+    help: 'Latest oversell violation count from inventory_audit_runs',
+    registers: [metrics.register],
+  });
   registerMetricsRoute(app, metrics);
+
+  // Background audit every 60s (best-effort, non-blocking)
+  let auditRunning = false;
+  const auditTimer = setInterval(async () => {
+    if (auditRunning) return;
+    auditRunning = true;
+    try {
+      const audit = await runInvariantAudit(pool, redisAdmin, { persist: true });
+      oversellGauge.set(audit.oversellViolations);
+    } catch (err) {
+      logger.warn({ err }, 'Background invariant audit failed');
+    } finally {
+      auditRunning = false;
+    }
+  }, 60_000);
+  auditTimer.unref();
 
   app.addHook('onRequest', (request, reply, done) => {
     reply.header('x-request-id', request.id);
@@ -198,8 +222,60 @@ export async function startAdminServer(pool, redisAdmin, logger) {
     });
   });
 
+  app.get('/api/audit/invariants', async (_request, reply) => {
+    const audit = await runInvariantAudit(pool, redisAdmin, { persist: true });
+    oversellGauge.set(audit.oversellViolations);
+    return reply.code(200).send(audit);
+  });
+
+  app.get(
+    '/api/audit/history',
+    {
+      schema: {
+        querystring: {
+          type: 'object',
+          properties: {
+            limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const rows = await getAuditHistory(pool, request.query.limit);
+      return reply.code(200).send({ runs: rows });
+    }
+  );
+
+  app.post(
+    '/api/ops/ask',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['question'],
+          additionalProperties: false,
+          properties: {
+            question: { type: 'string', minLength: 3, maxLength: 500 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const result = await askOpsCopilot({
+        pool,
+        redis: redisAdmin,
+        question: request.body.question,
+        logger: request.log,
+      });
+      return reply.code(200).send(result);
+    }
+  );
+
   await app.listen({ port, host });
   logger.info({ port, host }, 'worker-service admin server listening');
 
-  return () => app.close();
+  return async () => {
+    clearInterval(auditTimer);
+    await app.close();
+  };
 }

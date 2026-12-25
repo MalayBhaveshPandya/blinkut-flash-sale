@@ -30,4 +30,5 @@ export{
 export{
     createServiceMetrics,
     registerMetricsRoute,
+    PromGauge,
 }from './metrics.js';

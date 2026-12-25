@@ -533,6 +533,51 @@
           "401": { "description": "Missing or invalid x-internal-token" }
         }
       }
+    },
+    "/api/audit/invariants": {
+      "get": {
+        "tags": ["Audit & Ops"],
+        "summary": "Run live oversell, reservation conservation, CQRS drift, outbox, and refund invariant audit",
+        "responses": {
+          "200": { "description": "Live audit snapshot (PASS or FAIL)" }
+        }
+      }
+    },
+    "/api/audit/history": {
+      "get": {
+        "tags": ["Audit & Ops"],
+        "summary": "Fetch recent inventory invariant audit snapshots",
+        "parameters": [
+          { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }
+        ],
+        "responses": {
+          "200": { "description": "Recent audit runs" }
+        }
+      }
+    },
+    "/api/ops/ask": {
+      "post": {
+        "tags": ["Audit & Ops"],
+        "summary": "Ask the grounded AI Ops Copilot a read-only diagnostic question",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["question"],
+                "properties": {
+                  "question": { "type": "string", "minLength": 3, "maxLength": 500 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Grounded SRE answer with tool evidence" },
+          "400": { "description": "Invalid question payload" }
+        }
+      }
     }
   }
 }

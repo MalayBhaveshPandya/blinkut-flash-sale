@@ -114,12 +114,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "outbox_unpublished_events",
+          "expr": "outbox_unpublished_events{service=\"worker-service\"}",
           "legendFormat": "Outbox Unpublished"
         },
         {
           "refId": "B",
-          "expr": "dlq_messages_total",
+          "expr": "dlq_messages_total{service=\"worker-service\"}",
           "legendFormat": "DLQ Depth"
         }
       ]
