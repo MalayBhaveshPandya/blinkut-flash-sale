@@ -8,6 +8,7 @@ import {
   runWithCorrelation,
   createServiceMetrics,
   registerMetricsRoute,
+  registerIncidentLogger,
 } from '@blinkut/shared';
 import { checkoutRoutes } from './routes/checkout.js';
 import { webhookRoutes } from './routes/webhook.js';
@@ -32,6 +33,7 @@ const app = Fastify({
 
 const metrics = createServiceMetrics({ serviceName: 'checkout-service', pool });
 registerMetricsRoute(app, metrics);
+registerIncidentLogger(app, { serviceName: 'checkout-service', pool });
 
 app.addHook('onRequest', (request, reply, done) => {
   reply.header('x-request-id', request.id);

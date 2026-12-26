@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: JS syntax check
+        run: |
+          find packages services scripts loadtest -name "*.js" -print0 | xargs -0 -n1 node --check
+
+      - name: Validate OpenAPI spec
+        run: |
+          node -e "const fs = require('node:fs'); const s = JSON.parse(fs.readFileSync('./services/catalog-service/src/openapi.json', 'utf8')); if (!s.openapi || !s.paths['/api/ops/ask'] || !s.paths['/api/inventory/restock-suggestions']) process.exit(1); console.log('OpenAPI OK:', Object.keys(s.paths).length, 'paths');"
+
+      - name: Validate Docker Compose config
+        run: docker compose config -q
+
+      - name: Build Docker Compose images
+        run: docker compose build

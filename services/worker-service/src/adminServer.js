@@ -6,9 +6,10 @@ import {
   runWithCorrelation,
   createServiceMetrics,
   registerMetricsRoute,
+  registerIncidentLogger,
   PromGauge,
 } from '@blinkut/shared';
-import { runInvariantAudit, getAuditHistory } from './ops/diagnostics.js';
+import { runInvariantAudit, getAuditHistory, getRestockSuggestions } from './ops/diagnostics.js';
 import { askOpsCopilot } from './ops/copilot.js';
 
 const DLQ_STREAM = 'events:dlq';
@@ -91,6 +92,7 @@ export async function startAdminServer(pool, redisAdmin, logger) {
     registers: [metrics.register],
   });
   registerMetricsRoute(app, metrics);
+  registerIncidentLogger(app, { serviceName: 'worker-service', pool });
 
   // Background audit every 60s (best-effort, non-blocking)
   let auditRunning = false;
@@ -267,6 +269,27 @@ export async function startAdminServer(pool, redisAdmin, logger) {
         question: request.body.question,
         logger: request.log,
       });
+      return reply.code(200).send(result);
+    }
+  );
+
+  app.get(
+    '/api/inventory/restock-suggestions',
+    {
+      schema: {
+        querystring: {
+          type: 'object',
+          properties: {
+            hours: { type: 'integer', minimum: 1, maximum: 720, default: 24 },
+            targetCoverHours: { type: 'integer', minimum: 1, maximum: 720, default: 24 },
+            storeId: { type: 'string', minLength: 1 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { hours, targetCoverHours, storeId } = request.query;
+      const result = await getRestockSuggestions(pool, { hours, targetCoverHours, storeId });
       return reply.code(200).send(result);
     }
   );

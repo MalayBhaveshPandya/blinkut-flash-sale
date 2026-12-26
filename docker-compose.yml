@@ -132,6 +132,7 @@ services:
       WORKER_CLAIM_IDLE_MS: ${WORKER_CLAIM_IDLE_MS:-5000}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
       RATE_LIMIT_CATALOG_MAX: ${RATE_LIMIT_CATALOG_MAX:-2000}
       RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
       WAITING_ROOM_CAPACITY: ${WAITING_ROOM_CAPACITY:-50}
@@ -164,6 +165,7 @@ services:
       WORKER_CLAIM_IDLE_MS: ${WORKER_CLAIM_IDLE_MS:-5000}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
     depends_on:
       postgres:
         condition: service_healthy

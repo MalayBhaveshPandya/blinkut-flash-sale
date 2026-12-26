@@ -32,3 +32,7 @@ export{
     registerMetricsRoute,
     PromGauge,
 }from './metrics.js';
+
+export{
+    registerIncidentLogger,
+}from './incidentLogger.js';

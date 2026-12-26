@@ -213,6 +213,11 @@
         <div class="card-path">GET /api/audit/history</div>
         <div class="card-desc">Recent persisted invariant audit runs ordered by checked_at DESC.</div>
       </a>
+      <a class="card" href="/api/inventory/restock-suggestions">
+        <div class="card-title">Restock Suggestions <span>&rarr;</span></div>
+        <div class="card-path">GET /api/inventory/restock-suggestions</div>
+        <div class="card-desc">Read-only per-store SKU burn rate, hours of cover, and urgency ranking.</div>
+      </a>
     </section>
 
     <section class="panel">
@@ -224,6 +229,8 @@
       <div class="row">
         <button class="secondary" data-q="Are there any oversell violations or DLQ issues right now?">Check oversell &amp; DLQ health</button>
         <button class="secondary" data-q="Which dark stores have inventory?">Which dark stores have inventory?</button>
+        <button class="secondary" data-q="Why did errors spike in the last 10 minutes?">Why did errors spike in the last 10 minutes?</button>
+        <button class="secondary" data-q="Which SKUs need urgent restock?">Which SKUs need urgent restock?</button>
       </div>
       <div id="copilot-out" class="copilot-out">
         <div class="copilot-meta">

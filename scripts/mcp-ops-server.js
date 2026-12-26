@@ -5,6 +5,8 @@ import {
   getStoreInventorySummary,
   getDlqAndOutboxHealth,
   getRefundAlerts,
+  diagnoseIncidentWindow,
+  getRestockSuggestions,
 } from '../services/worker-service/src/ops/diagnostics.js';
 
 const TOOLS = [
@@ -27,6 +29,32 @@ const TOOLS = [
     name: 'get_refund_alerts',
     description: 'List orders flagged with refund_required = TRUE due to late payments or expired reservations.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'diagnose_incident_window',
+    description: 'Analyze Prometheus query_range metrics vs baseline and Postgres incident_events for a time window.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string' },
+        startIso: { type: 'string' },
+        endIso: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_restock_suggestions',
+    description: 'Compute per-store SKU velocity, hours of cover, urgency, and recommended restock quantities.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        hours: { type: 'integer' },
+        targetCoverHours: { type: 'integer' },
+        storeId: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
   },
 ];
 
@@ -90,6 +118,10 @@ async function handleRequest(req) {
         payload = await getDlqAndOutboxHealth(pool, redis);
       } else if (toolName === 'get_refund_alerts') {
         payload = await getRefundAlerts(pool);
+      } else if (toolName === 'diagnose_incident_window') {
+        payload = await diagnoseIncidentWindow(pool, params || {});
+      } else if (toolName === 'get_restock_suggestions') {
+        payload = await getRestockSuggestions(pool, params || {});
       } else {
         return writeResponse({
           jsonrpc: '2.0',

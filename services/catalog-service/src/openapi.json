@@ -558,7 +558,7 @@
     "/api/ops/ask": {
       "post": {
         "tags": ["Audit & Ops"],
-        "summary": "Ask the grounded AI Ops Copilot a read-only diagnostic question",
+        "summary": "Ask the grounded AI Ops Copilot (supports time-windowed incident diagnosis and restock queries)",
         "requestBody": {
           "required": true,
           "content": {
@@ -574,8 +574,23 @@
           }
         },
         "responses": {
-          "200": { "description": "Grounded SRE answer with tool evidence" },
-          "400": { "description": "Invalid question payload" }
+          "200": { "description": "Grounded SRE answer with tool evidence and optional incident window summary" },
+          "400": { "description": "Invalid question payload" },
+          "429": { "description": "AI Ops Copilot rate limit exceeded (12 req/min per client IP)" }
+        }
+      }
+    },
+    "/api/inventory/restock-suggestions": {
+      "get": {
+        "tags": ["Audit & Ops"],
+        "summary": "Read-only per-store SKU velocity, hours of cover, urgency, and restock recommendations",
+        "parameters": [
+          { "name": "hours", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 720, "default": 24 } },
+          { "name": "targetCoverHours", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 720, "default": 24 } },
+          { "name": "storeId", "in": "query", "required": false, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Sorted restock suggestions" }
         }
       }
     }

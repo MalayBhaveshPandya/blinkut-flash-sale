@@ -11,6 +11,7 @@ import {
   runWithCorrelation,
   createServiceMetrics,
   registerMetricsRoute,
+  registerIncidentLogger,
 } from '@blinkut/shared';
 import { catalogRoutes } from './routes/catalog.js';
 import { waitingRoomRoutes } from './routes/waitingRoom.js';
@@ -41,6 +42,7 @@ const app = Fastify({
 
 const metrics = createServiceMetrics({ serviceName: 'catalog-service', pool });
 registerMetricsRoute(app, metrics);
+registerIncidentLogger(app, { serviceName: 'catalog-service', pool });
 
 app.addHook('onRequest', (request, reply, done) => {
   reply.header('x-request-id', request.id);
