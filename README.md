@@ -130,3 +130,49 @@ flowchart LR
    npm run test:audit
    npm run test:chaos
    ```
+
+---
+
+## Test Logins & Auth
+
+- **Public & Read-Only Portal / Ops Tiers (No Login Required):** `GET /`, `/docs`, `/openapi.json`, `/api/stores`, `/api/catalog/*`, `/api/audit/invariants`, `/api/audit/history`, `/api/inventory/restock-suggestions`, and `POST /api/ops/ask` (rate-limited at Nginx).
+- **Grafana (`GET /grafana/`):** Anonymous read-only **Viewer** access is enabled on the live deployment (`GF_AUTH_ANONYMOUS_ENABLED=true`, `GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer`).
+- **Customer Endpoints (`POST /api/cart/reserve`, `/api/cart/reserve-nearest`, `/api/checkout`, `GET /api/orders/:id`, `/api/queue/*`):** Require `Authorization: Bearer <token>` (HS256 JWT signed with `JWT_SECRET`, plus `Idempotency-Key` on checkout and optional `Idempotency-Key` on reserve). On local/eval setups (`ENABLE_EVAL_HOOK=true`), `POST /api/eval/setup` mints user JWTs automatically, or you can mint a local test token for `user-1` using the `.env.example` default:
+  ```bash
+  node -e "import('jsonwebtoken').then(({default:jwt})=>console.log(jwt.sign({sub:'user-1'},'super_secret_dev_key_change_in_prod',{algorithm:'HS256',expiresIn:'2h'})))"
+  ```
+- **Internal & Admin Ops Endpoints (`GET /api/admin/dlq`, `POST /api/admin/dlq/replay`, `POST /api/admin/replay/catalog`):** Protected by `x-internal-token: <INTERNAL_SERVICE_SECRET>` (constant-time `timingSafeEqual`).
+
+---
+
+## Feature Status
+
+| Capability | Status |
+| :--- | :--- |
+| Zero-Oversell Atomic CTE (`POST /api/cart/reserve`) | Implemented & Verified |
+| `Idempotency-Key` Replay (`reserve`, `reserve-nearest`, `checkout`) | Implemented & Verified |
+| `429` DB Pool Load Shedding (`DB_POOL_MAX_WAITING=1000`) | Implemented & Verified |
+| Per-Product Timed-Batch Virtual Waiting Room | Implemented & Verified |
+| Transactional Outbox &rarr; FNV-1a Redis Streams &rarr; CQRS Cache | Implemented & Verified |
+| DLQ Inspection & Replay (`events:dlq`, `NOGROUP` self-healing) | Implemented & Verified |
+| Haversine Nearest-Store Spillover (`POST /api/cart/reserve-nearest`) | Implemented & Verified |
+| Live SQL Invariant Auditor (`GET /api/audit/invariants`, `history`) | Implemented & Verified |
+| Velocity-Based Restock Suggestions (`GET /api/inventory/restock-suggestions`) | Implemented & Verified |
+| Time-Windowed Gemini AI Ops Copilot + 6-Tool MCP Server | Implemented & Verified |
+| Nginx Real-IP Rate Limiting on `POST /api/ops/ask` | Implemented & Verified |
+| Automated `SIGKILL` Chaos Recovery (`npm run test:chaos`) | Implemented & Verified |
+| GitHub Actions CI (`.github/workflows/ci.yml`) | Implemented & Verified |
+| Live EC2 HTTPS Deployment (`https://blinkut-flash.duckdns.org`) | Implemented & Verified |
+
+---
+
+## AI Usage Log
+
+- **Where AI Assisted:** Step-gated implementation planning, OpenAPI 3.0.3 scaffolding, `k6` and E2E test harness generation, static SRE portal HTML/CSS/JS, and documentation drafting.
+- **Where Human Judgment & Deterministic Guardrails Overrode AI:**
+  - Kept all inventory locking, checkout saga transitions, nearest-store spillover, and invariant conservation math 100% deterministic in PostgreSQL and Node.js.
+  - Clamped `ASIN(SQRT(LEAST(1.0, ...)))` in Haversine SQL to prevent PostgreSQL `22003` floating-point range errors at exact store coordinates.
+  - Added `COALESCE` to the `FULL OUTER JOIN` in `diagnostics.js` so zero-reservation drift rows never slip past `NULL <> 0`.
+  - Scoped Grafana Panel 7 PromQL queries to `{service="worker-service"}` to eliminate duplicate stat tiles across scraped services.
+  - Added Nginx real-IP `limit_req` rate limiting on `POST /api/ops/ask` (`12r/m`, burst `8`), a 5s Gemini timeout with deterministic SRE fallback, and a strict `hasData: false` no-guessing rule.
+  - Verified every invariant across 6 E2E suites, live EC2 `k6` load testing, and automated `SIGKILL` chaos recovery.
