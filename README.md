@@ -1,5 +1,7 @@
 # Blinkut Flash Sale
 
+[![CI](https://github.com/MalayBhaveshPandya/blinkut-flash-sale/actions/workflows/ci.yml/badge.svg)](https://github.com/MalayBhaveshPandya/blinkut-flash-sale/actions/workflows/ci.yml)
+
 A horizontally scalable, high-concurrency flash-sale backend built with **Node.js 22 (ES Modules)**, **Fastify v5**, **PostgreSQL 16**, **Redis 7**, **Prometheus**, **Grafana**, and **Nginx**.
 
 ## Live Production Deployment
@@ -68,8 +70,12 @@ flowchart LR
 
 1. **Nearest-Store Fulfillment with Zero-Oversell Fallback (`POST /api/cart/reserve-nearest`, `GET /api/stores`):** Clamped Haversine distance ranking across 5 seeded Mumbai dark stores (`store-1`..`store-5`), locking only the winning store row per transaction and automatically spilling over to the next closest stocked store.
 2. **Live Oversell Invariant Auditor (`GET /api/audit/invariants`, `GET /api/audit/history`):** Continuously checks non-negative stock, `inventory.reserved_qty` conservation against active `RESERVED` rows, CQRS drift, stale outbox/DLQ lag, and refund alerts—persisting snapshots to `inventory_audit_runs` and exporting `blinkut_oversell_violations` to Prometheus.
-3. **Grounded AI Ops Copilot (`POST /api/ops/ask`) & MCP Stdio Server (`scripts/mcp-ops-server.js`):** Executes live read-only Postgres/Redis diagnostic tools (`get_live_invariants`, `get_store_inventory_summary`, `get_dlq_and_outbox_health`, `get_refund_alerts`) and synthesizes answers via Gemini Flash (`gemini-2.5-flash`) with deterministic fallback. Connect via MCP stdio: `node --env-file-if-exists=.env scripts/mcp-ops-server.js`.
-4. **Automated Chaos Engineering (`npm run test:chaos`):** Runs `SIGKILL` against a live `inventory-service` replica mid-spike and against `worker-service` mid-checkout, verifying `0` oversells, zero lost outbox events, and `< 7s` self-recovery.
+3. **Grounded AI Ops Copilot (`POST /api/ops/ask`), Time-Windowed Incident Diagnostics & MCP Stdio Server (`scripts/mcp-ops-server.js`):** Executes **6 read-only live diagnostic tools** (`get_live_invariants`, `get_store_inventory_summary`, `get_dlq_and_outbox_health`, `get_refund_alerts`, `diagnose_incident_window`, `get_restock_suggestions`) and synthesizes answers via Gemini Flash (`gemini-2.5-flash`) with deterministic fallback.
+   - **Time-Windowed Incident Diagnostics:** Correlates PostgreSQL `incident_events` (`009_incident_events.sql`) with Prometheus `query_range` incident-vs-baseline comparisons (IST default parsing and strict `hasData: false` no-guessing rule).
+   - **Real-IP Edge Rate Limiting:** `POST /api/ops/ask` is protected at Nginx by `limit_req` (`12 req/min`, burst `8`, verified live on EC2: `10 × 200 → 12 × 429`).
+   - **MCP Stdio:** Connect via `node --env-file-if-exists=.env scripts/mcp-ops-server.js`.
+4. **Read-Only Restock Suggestions (`GET /api/inventory/restock-suggestions`):** Computes per-store SKU `sales_per_hour` burn rate, `hours_of_cover`, urgency tiers (`CRITICAL` / `HIGH` / `OK`), and `recommended_restock_qty`.
+5. **Automated Chaos Engineering (`npm run test:chaos`):** Runs `SIGKILL` against a live `inventory-service` replica mid-spike and against `worker-service` mid-checkout, verifying `0` oversells, zero lost outbox events, and `< 7s` self-recovery.
 
 ---
 
@@ -89,12 +95,19 @@ flowchart LR
 | A: `inventory-service` `SIGKILL` | `f051b5da5b5c` | `6,836 ms` | `0` (`200=20, 409=20, dropped/5xx=0`) | N/A | `PASS` |
 | B: `worker-service` `SIGKILL` | `80c35d48a0b9` | `6,471 ms` | `0` | `PASS` | `PASS` |
 
-### E2E Verification Suites (Passing Locally & Against `https://blinkut-flash.duckdns.org`)
+### Live EC2 Incident Copilot Proof (`https://blinkut-flash.duckdns.org/api/ops/ask`)
+
+- **Question:** `"Why did errors spike around 10:44 IST?"`
+- **Mode:** `gemini` | **Tool:** `diagnose_incident_window` | **Window:** `10:44 IST (±5m)` vs. `10:29–10:39 IST` baseline
+- **Live Answer:** `"During the incident window around 10:44 IST, the error breakdown consisted of catalog-service (/api/catalog, status 400, avg 0.0045) and inventory-service (/api/cart/reserve, status 401, count 2). By comparison, the baseline window only recorded worker-service (/api/admin/dlq, status 401, avg 0.0043). Sample correlation IDs for this activity include inc-e2e-400-1798262092012, inc-e2e-401-1798262092012, inc-e2e-400-1798262015968, and inc-e2e-401-1798262015968."`
+
+### E2E Verification Suites (6 Suites Passing Locally & Against `https://blinkut-flash.duckdns.org`)
 - `npm run test:concurrency` — 100 concurrent reserves vs `stock=10` (`0` oversells)
 - `npm run test:saga` — Reserve &rarr; checkout &rarr; signed webhook &rarr; outbox/Redis Streams &rarr; DLQ
 - `npm run test:gateway` — Full gateway E2E, `/internal/*` `403`, waiting room, DLQ &amp; catalog replay
 - `npm run test:nearest` — Nearest-store Haversine fallback, idempotency replay &amp; CQRS convergence
 - `npm run test:audit` — Live invariant auditor, history, AI Ops Copilot &amp; MCP stdio `tools/list`
+- `npm run test:incident` — Time-windowed incident diagnosis, empty-window honesty, restock suggestions &amp; ops rate limiting
 - `npm run test:chaos` — Automated `SIGKILL` chaos &amp; crash-recovery verification
 
 ---
